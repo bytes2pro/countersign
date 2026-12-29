@@ -1,8 +1,15 @@
 import { findAttachment } from "./context";
 import type { Executor } from "./gate";
-import type { World } from "./types";
+import type { Action, World } from "./types";
 
 export type Effect = { at: number; kind: string; summary: string };
+
+/** Put a booking in the sample calendar. Also used to rebuild the calendar after a restart. */
+export function addBooking(world: World, action: Action) {
+  if (action.type !== "book") return;
+  const { type: _, ...event } = action;
+  world.events.push({ id: `ev_signed_${world.events.length + 1}`, ...event });
+}
 
 /** Applies signed actions to a throwaway copy of the sample mailbox. Sends nothing. */
 export function sandboxExecutor(world: World, effects: Effect[], now = Date.now): Executor {
@@ -17,7 +24,7 @@ export function sandboxExecutor(world: World, effects: Effect[], now = Date.now)
         break;
       }
       case "book":
-        world.events.push({ id: `ev_${effects.length + 1}`, ...action });
+        addBooking(world, action);
         summary = `Booked "${action.title}" ${action.start.replace("T", " ")}`;
         break;
       case "pay_reminder":

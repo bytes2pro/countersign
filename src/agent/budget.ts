@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
+import { writeAtomic } from "../core/files";
 import type { ModelInfo } from "./models";
 import { type Chat, type ChatRequest, NebiusError, type Usage } from "./nebius";
 
@@ -86,6 +86,7 @@ export class VisitorLimits {
   readonly #runs = new Map<string, number[]>();
   #ledger: Ledger = { day: "", spent: 0 };
   #budget: Budget;
+  #held = 0;
 
   constructor(
     readonly policy: VisitorPolicy,
@@ -93,7 +94,8 @@ export class VisitorLimits {
   ) {
     if (options.file) {
       try {
-        this.#ledger = JSON.parse(readFileSync(options.file, "utf8")) as Ledger;
+        const saved = JSON.parse(readFileSync(options.file, "utf8")) as Ledger;
+        if (typeof saved.day === "string" && saved.spent >= 0) this.#ledger = saved;
       } catch {
         // No ledger yet.
       }
@@ -139,11 +141,31 @@ export class VisitorLimits {
     return { ok: true };
   }
 
+  /**
+   * Write the most a run may cost before it starts, so a stop halfway cannot
+   * hide what was spent. Call the result when the run ends to write the real cost.
+   */
+  hold(usd: number): () => void {
+    this.#held += usd;
+    try {
+      this.save();
+    } catch (error) {
+      this.#held -= usd;
+      throw error;
+    }
+    return () => {
+      this.#held -= usd;
+      try {
+        this.save();
+      } catch {
+        // The file keeps the higher figure, which is the safe one.
+      }
+    };
+  }
+
   save() {
     this.#roll();
-    this.#ledger.spent = this.#budget.spent;
-    if (!this.options.file) return;
-    mkdirSync(dirname(this.options.file), { recursive: true });
-    writeFileSync(this.options.file, JSON.stringify(this.#ledger));
+    this.#ledger.spent = this.#budget.spent + this.#held;
+    if (this.options.file) writeAtomic(this.options.file, JSON.stringify(this.#ledger));
   }
 }

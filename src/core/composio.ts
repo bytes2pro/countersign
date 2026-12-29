@@ -1,4 +1,4 @@
-import type { Executor } from "./gate";
+import { type Executor, OutcomeUnknown } from "./gate";
 import type { Action } from "./types";
 
 /**
@@ -66,11 +66,16 @@ export function composioExecutor(config: ComposioConfig): Executor {
         arguments: args,
       }),
       signal: AbortSignal.timeout(30_000),
+    }).catch(() => {
+      throw new OutcomeUnknown(`No answer came back for ${slug}. It may or may not have run.`);
     });
     const body = (await response.json().catch(() => ({}))) as {
       successful?: boolean;
       error?: string | null;
     };
+    if (response.status >= 500) {
+      throw new OutcomeUnknown(`Composio answered ${response.status} for ${slug}. It may or may not have run.`);
+    }
     if (!response.ok || !body.successful) {
       throw new Error(`Composio could not run ${slug}: ${body.error ?? response.status}`);
     }

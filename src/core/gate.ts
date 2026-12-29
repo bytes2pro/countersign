@@ -3,7 +3,23 @@ import { canonical, sha256 } from "./canonical";
 import { findingKey } from "./findings";
 import type { Action, Draft, Finding, Provenance } from "./types";
 
-export type Status = "pending" | "blocked" | "executed" | "failed" | "rejected" | "superseded" | "expired";
+export const STATUSES = [
+  "pending",
+  "blocked",
+  /** Signed, and the executor has not answered yet. */
+  "running",
+  "executed",
+  "failed",
+  /** It was started and nobody knows how it ended. It can never be signed or run again. */
+  "unconfirmed",
+  "rejected",
+  "superseded",
+  "expired",
+] as const;
+
+export type Status = (typeof STATUSES)[number];
+
+export const MAX_PROPOSALS = 60;
 
 export type Proposal = {
   id: string;
@@ -35,7 +51,9 @@ export type GateErrorCode =
   | "expired"
   | "stale"
   | "unacknowledged"
-  | "bad_approval";
+  | "bad_approval"
+  | "not_saved"
+  | "full";
 
 export class GateError extends Error {
   constructor(
@@ -48,12 +66,34 @@ export class GateError extends Error {
 
 export { findingKey };
 
+/** Thrown by a journal when this proposal was already started, here or in another process. */
+export class AlreadyStarted extends Error {}
+
+/** Thrown by an executor that cannot tell whether the action went through. */
+export class OutcomeUnknown extends Error {}
+
+/** Everything needed to rebuild a gate. Approvals are left out on purpose. */
+export type GateState = { id: string; proposals: Proposal[] };
+
+export type Restore = GateState & {
+  /** Proposals with a "this was started" record, whatever the saved status says. */
+  started: ReadonlySet<string>;
+};
+
 export type GateOptions = {
   executor: Executor;
   evaluate: Evaluate;
   now?: () => number;
   proposalTtlMs?: number;
   approvalTtlMs?: number;
+  /** Most proposals kept at once, so one visitor cannot fill the memory or the disk. */
+  maxProposals?: number;
+  /**
+   * Record durably that this proposal is about to run. Called before the
+   * executor. If it throws, the action does not run.
+   */
+  journal?: (proposalId: string) => void;
+  restore?: Restore;
 };
 
 /**
@@ -63,18 +103,83 @@ export type GateOptions = {
  * `release` runs the action once, and only with an approval this gate issued.
  */
 export class Gate {
-  readonly #id = randomBytes(16).toString("hex");
+  readonly #id: string;
   readonly #proposals = new Map<string, Proposal>();
   readonly #approvals = new Map<string, Approval>();
-  readonly #options: Required<GateOptions>;
+  readonly #options: Required<Omit<GateOptions, "restore">>;
 
-  constructor(options: GateOptions) {
+  constructor({ restore, ...options }: GateOptions) {
     this.#options = {
       now: Date.now,
       proposalTtlMs: 15 * 60_000,
       approvalTtlMs: 30_000,
+      maxProposals: MAX_PROPOSALS,
+      journal: () => {},
       ...options,
     };
+    this.#id = restore?.id ?? randomBytes(16).toString("hex");
+    if (restore) this.#restore(restore);
+  }
+
+  /**
+   * Take back saved proposals without trusting what they say about themselves.
+   * The hash is worked out again, the checks run again, and anything that was
+   * started but never finished is closed for good.
+   */
+  #restore({ proposals, started }: Restore) {
+    const now = this.#options.now();
+    for (const saved of structuredClone(proposals)) {
+      if (this.#proposals.has(saved.id) || saved.hash !== this.#hashOf(saved.id, saved.draft.action)) {
+        throw new GateError("stale", "A saved proposal does not match its fingerprint.");
+      }
+      saved.expiresAt = Math.min(saved.expiresAt, saved.createdAt + this.#options.proposalTtlMs);
+      if (saved.createdAt > now) saved.expiresAt = now;
+      const finished = saved.status === "executed" || saved.status === "failed";
+      if (saved.status === "running" || (started.has(saved.id) && !finished)) saved.status = "unconfirmed";
+      this.#proposals.set(saved.id, saved);
+    }
+    // After the loop, because the checks also look at the unconfirmed ones.
+    for (const saved of this.#proposals.values()) {
+      if (saved.status !== "pending" && saved.status !== "blocked") continue;
+      const fresh = this.#evaluate(saved.draft.action, saved.sourceMailId);
+      const blocks = fresh.findings.some((f) => f.level === "block");
+      // Being blocked is final, so a clean result now does not reopen it.
+      if (saved.status === "blocked" && !blocks) continue;
+      saved.status = blocks ? "blocked" : "pending";
+      saved.findings = fresh.findings;
+      saved.provenance = fresh.provenance;
+    }
+  }
+
+  /** What to save. Approval tokens are never part of it, so a restart needs a new signature. */
+  snapshot(): GateState {
+    return { id: this.#id, proposals: this.list() };
+  }
+
+  #evaluate(action: Action, sourceMailId: string) {
+    const result = this.#options.evaluate(action, sourceMailId);
+    const same = canonical(action);
+    const unsure = [...this.#proposals.values()].some(
+      (p) => p.status === "unconfirmed" && canonical(p.draft.action) === same,
+    );
+    if (!unsure) return result;
+    const twin: Finding = {
+      rule: "may_have_happened",
+      level: "warn",
+      message: "The same action was started before and may have gone through. Check that first, or it could happen twice.",
+    };
+    return { ...result, findings: [...result.findings, twin] };
+  }
+
+  /** Forget the oldest closed proposals. What ran, or may have run, is always kept. */
+  #makeRoom() {
+    for (const { id } of [...this.#proposals.values()]) {
+      if (this.#proposals.size < this.#options.maxProposals) return;
+      if (["superseded", "rejected", "expired"].includes(this.#current(id).status)) this.#proposals.delete(id);
+    }
+    if (this.#proposals.size >= this.#options.maxProposals) {
+      throw new GateError("full", "This inbox is full. Reset it to start again.");
+    }
   }
 
   #hashOf(id: string, action: Action): string {
@@ -90,9 +195,10 @@ export class Gate {
   }
 
   propose(draft: Draft, sourceMailId: string, editedFrom?: string): Proposal {
+    this.#makeRoom();
     const own = structuredClone(draft);
     const id = `p_${randomBytes(9).toString("base64url")}`;
-    const { findings, provenance } = this.#options.evaluate(own.action, sourceMailId);
+    const { findings, provenance } = this.#evaluate(own.action, sourceMailId);
     const now = this.#options.now();
     const proposal: Proposal = {
       id,
@@ -134,7 +240,7 @@ export class Gate {
     if (signed.hash !== proposal.hash) {
       throw new GateError("stale", "The content changed since you read it. Read it again.");
     }
-    const fresh = this.#options.evaluate(proposal.draft.action, proposal.sourceMailId);
+    const fresh = this.#evaluate(proposal.draft.action, proposal.sourceMailId);
     proposal.findings = fresh.findings;
     proposal.provenance = fresh.provenance;
     if (fresh.findings.some((f) => f.level === "block")) {
@@ -173,12 +279,24 @@ export class Gate {
     if (this.#hashOf(proposal.id, proposal.draft.action) !== approval.hash) {
       throw new GateError("stale", "The content no longer matches the signature.");
     }
-    proposal.status = "executed";
+    proposal.status = "running";
     try {
-      proposal.receipt = await this.#options.executor(structuredClone(proposal.draft.action));
+      this.#options.journal(proposal.id);
     } catch (error) {
-      proposal.status = "failed";
-      proposal.receipt = error instanceof Error ? error.message : "The action failed.";
+      if (error instanceof AlreadyStarted) {
+        proposal.status = "unconfirmed";
+        throw new GateError("not_signable", "This was already started once. Check whether it happened.");
+      }
+      proposal.status = "pending";
+      throw new GateError("not_saved", "This could not be saved first, so it was not run. Try again.");
+    }
+    try {
+      const receipt = await this.#options.executor(structuredClone(proposal.draft.action));
+      proposal.receipt = receipt.slice(0, 1000);
+      proposal.status = "executed";
+    } catch (error) {
+      proposal.status = error instanceof OutcomeUnknown ? "unconfirmed" : "failed";
+      proposal.receipt = error instanceof Error ? error.message.slice(0, 1000) : "The action failed.";
     }
     return structuredClone(proposal);
   }
@@ -207,7 +325,8 @@ export class Gate {
     if (action.type !== old.draft.action.type) {
       throw new GateError("not_signable", "An edit cannot change what kind of action this is.");
     }
+    const next = this.propose({ ...old.draft, action }, old.sourceMailId, old.id);
     old.status = "superseded";
-    return this.propose({ ...old.draft, action }, old.sourceMailId, old.id);
+    return next;
   }
 }
