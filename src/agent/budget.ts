@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { ModelInfo } from "./models";
-import type { Chat, ChatRequest, Usage } from "./nebius";
+import { type Chat, type ChatRequest, NebiusError, type Usage } from "./nebius";
 
 export class BudgetExceeded extends Error {}
 
@@ -69,8 +69,9 @@ export function metered(chat: Chat, price: ModelInfo, budgets: Budget[]) {
       for (const settle of settles) settle(cost);
       return { ...result, costUsd: cost };
     } catch (error) {
-      // A failed call may still have been billed, so it counts.
-      for (const settle of settles) settle(estimate);
+      // A refused request (4xx) is not billed. Anything else may have been, so it counts.
+      const refused = error instanceof NebiusError && error.status >= 400 && error.status < 500;
+      for (const settle of settles) settle(refused ? 0 : estimate);
       throw error;
     }
   };

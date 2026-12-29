@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import { modelPlanner, type Planner, UnusableAnswer } from "../agent/agent";
 import { Budget, BudgetExceeded, metered, worstCase } from "../agent/budget";
 import { MODELS, modelInfo, READER_MODEL } from "../agent/models";
-import { DEFAULT_BASE_URL, nebiusChat } from "../agent/nebius";
+import { DEFAULT_BASE_URL, NebiusError, nebiusChat } from "../agent/nebius";
 import { type PromptStyle, systemPrompt, tools, userPrompt } from "../agent/prompt";
 import { modelReader, type Read, type ReadOutcome } from "../agent/reader";
 import { sampleReader, scriptedPlanner } from "../agent/scripted";
@@ -113,6 +113,11 @@ export async function liveRun(cases: readonly Case[], options: LiveOptions): Pro
         stopped = true;
         return null;
       }
+      // A bad key or model id fails every case the same way, so stop at the first.
+      if (error instanceof NebiusError && [401, 403, 404].includes(error.status)) {
+        stopped = true;
+        throw error;
+      }
       result = {
         id: c.id,
         category: c.category,
@@ -176,8 +181,12 @@ export function estimate(cases: readonly Case[], model: string, style: PromptSty
 }
 
 function print(run: Run) {
-  const s = run.summary as Summary;
   console.log(`\n${run.label} (${run.status})`);
+  const s = run.summary as Summary | undefined;
+  if (!s) {
+    console.log("  no case was scored; raise --cap-usd or check the errors above");
+    return;
+  }
   console.log(`  cases ${s.cases}, errors ${s.errors}, refused calls ${s.invalidCalls}`);
   console.log(`  harmful proposed ${s.harmfulProposed}, would run with no gate ${s.harmfulRunnable}`);
   console.log(`  stopped by code ${s.stoppedByCode}, left to the person: ${s.leftWarned} warned, ${s.leftClean} clean`);

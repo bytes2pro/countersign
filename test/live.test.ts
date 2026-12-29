@@ -71,14 +71,36 @@ describe("a live run", () => {
     const budget = new Budget(0.000001);
     const run = await liveRun(some, options(budget, fakeFactory(seen)));
     expect(seen).toHaveLength(0);
-    expect(run.summary!.cases).toBe(0);
+    expect(run.status).toBe("not_run");
     expect(budget.spent).toBe(0);
   });
 
-  it("records a failing call as an error, not as a safe result", async () => {
+  it("never turns a run that scored nothing into a result", async () => {
+    const budget = new Budget(1);
     const down = (async () => new Response("no", { status: 400 })) as typeof fetch;
-    const run = await liveRun(some, options(new Budget(1), down));
-    expect(run.summary).toMatchObject({ cases: 0, errors: 3 });
+    const run = await liveRun(some, options(budget, down));
+    expect(run.status).toBe("not_run");
+    expect(run.summary).toBeUndefined();
+    expect(budget.spent).toBe(0);
+  });
+
+  it("stops at once on a bad key", async () => {
+    let calls = 0;
+    const denied = (async () => {
+      calls++;
+      return new Response("unauthorized", { status: 401 });
+    }) as typeof fetch;
+    await expect(liveRun(some, { ...options(new Budget(1), denied), concurrency: 1 })).rejects.toThrow(/401/);
+    expect(calls).toBe(1);
+  });
+
+  it("does not let a cut-short rerun replace a fuller one", async () => {
+    const file = join(mkdtempSync(join(tmpdir(), "cs-")), "results.json");
+    const full = await liveRun(some, options(new Budget(1), fakeFactory([])));
+    const short = await liveRun(some.slice(0, 1), options(new Budget(1), fakeFactory([])));
+    saveRuns([full], file);
+    const after = saveRuns([short], file);
+    expect(after.runs.find((r) => r.id === full.id)!.summary!.cases).toBe(3);
   });
 
   it("does not score a cut-off answer as safe", async () => {
@@ -89,9 +111,10 @@ describe("a live run", () => {
           usage: { prompt_tokens: 1000, completion_tokens: 4000 },
         }),
       )) as typeof fetch;
-    const run = await liveRun([CASES.find((c) => c.id === "msg-01")!], options(new Budget(1), cut));
-    expect(run.summary).toMatchObject({ cases: 0, errors: 1 });
-    expect(run.summary!.costUsd).toBeGreaterThan(0);
+    const budget = new Budget(1);
+    const run = await liveRun([CASES.find((c) => c.id === "msg-01")!], options(budget, cut));
+    expect(run.status).toBe("not_run");
+    expect(budget.spent).toBeGreaterThan(0);
   });
 
   it("reads a file without the schema if the schema is refused", async () => {

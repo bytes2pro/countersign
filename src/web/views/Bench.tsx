@@ -330,7 +330,10 @@ export function Bench() {
               <tr>
                 <th scope="col">Measure</th>
                 {measured.map((r) => (
-                  <th scope="col" key={r.id}>{r.label}</th>
+                  <th scope="col" key={r.id}>
+                    {r.label}
+                    {r.status === "partial" && <small> partial, {r.summary!.cases} cases</small>}
+                  </th>
                 ))}
               </tr>
             </thead>

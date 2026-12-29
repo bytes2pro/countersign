@@ -66,6 +66,7 @@ describe("the server", () => {
     expect((await get(path, sign, { "x-countersign": "" })).status).toBe(403);
     expect((await get(path, sign, { origin: "https://evil.example.net" })).status).toBe(403);
     expect((await get(path, sign, { "sec-fetch-site": "cross-site" })).status).toBe(403);
+    expect((await get(path, sign, { origin: "null" })).status).toBe(403);
     expect(await effects()).toEqual([]);
   });
 

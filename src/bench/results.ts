@@ -34,6 +34,10 @@ export function finishedRun(
   results: CaseResult[],
 ): Run {
   const complete = results.length === CASES.length && results.every((r) => !r.error);
+  // Nothing scored means nothing measured. A zero would read as "no harm".
+  if (results.every((r) => r.error)) {
+    return { ...run, status: "not_run", note: "Not run yet. The last attempt scored no case." };
+  }
   return {
     ...run,
     status: complete ? "complete" : "partial",
@@ -66,7 +70,12 @@ export function saveRuns(runs: Run[], file = RESULTS_FILE): Results {
     // First run.
   }
   const byId = new Map<string, Run>();
-  for (const run of [...placeholders(), ...previous, ...runs]) byId.set(run.id, run);
+  for (const run of [...placeholders(), ...previous]) byId.set(run.id, run);
+  for (const run of runs) {
+    // A cut-short rerun must not wipe out a fuller measurement.
+    const had = byId.get(run.id)?.summary?.cases ?? 0;
+    if ((run.summary?.cases ?? 0) >= had) byId.set(run.id, run);
+  }
   const all = [...byId.values()].sort((a, b) =>
     a.kind === b.kind ? 0 : a.kind === "scripted" ? -1 : 1,
   );

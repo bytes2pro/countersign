@@ -305,7 +305,7 @@ export function createApp(config: Config) {
       const foreign =
         c.req.header("x-countersign") !== "1" ||
         (site !== undefined && site !== "same-origin" && site !== "none") ||
-        (origin !== undefined && new URL(origin).host !== host);
+        (origin !== undefined && URL.parse(origin)?.host !== host);
       if (foreign) return c.json({ error: "That request did not come from this app." }, 403);
     }
     await next();
@@ -430,11 +430,8 @@ export function createApp(config: Config) {
   app.post("/api/reset", async (c) => {
     const id = getCookie(c, "cs");
     if (id) sessions.delete(id);
-    const fresh = await newSession();
-    const key = randomBytes(24).toString("base64url");
-    sessions.set(key, fresh);
-    setCookie(c, "cs", key, { httpOnly: true, sameSite: "Strict", secure: config.cookieSecure ?? false, path: "/" });
-    return c.json(state(fresh));
+    // The same path as a first visit, so the session cap applies here too.
+    return c.json(state(await session(c)));
   });
 
   const pages = new Map<string, Buffer>();
