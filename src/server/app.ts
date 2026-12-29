@@ -1,16 +1,18 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Tracer } from "@opentelemetry/api";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { getCookie, setCookie } from "hono/cookie";
 import { secureHeaders } from "hono/secure-headers";
 import { z } from "zod";
-import { modelPlanner, type Outbox, type Planner } from "../agent/agent";
+import type { Outbox, Planner } from "../agent/agent";
 import { Budget, BudgetExceeded, metered, VisitorLimits, type VisitorPolicy } from "../agent/budget";
 import { handleMessage } from "../agent/handle";
 import { modelInfo, READER_MODEL } from "../agent/models";
 import { type Chat, nebiusChat } from "../agent/nebius";
+import { livePlanner, type PlannerKind } from "../agent/planners";
 import { modelReader, type Read } from "../agent/reader";
 import { DOCS_DIR, pageImages } from "../agent/render";
 import { sampleReader, scriptedPlanner } from "../agent/scripted";
@@ -21,13 +23,14 @@ import { composioExecutor } from "../core/composio";
 import { findAttachment } from "../core/context";
 import { type Executor, GateError, type Proposal } from "../core/gate";
 import type { Mail, Reading } from "../core/types";
+import { type Fields, Step, step, tracedChat } from "../trace";
 import { DEMOS } from "./demo";
 import { obey } from "./heuristic";
 import { addComposed, composeShape, type How, MAX_VISITOR_MAILS, type Session, Sessions } from "./sessions";
 
 export type Config = {
   /** Present only when a Nebius key is set. Without it the app is scripted. */
-  live?: { apiKey: string; baseUrl: string; model: string };
+  live?: { apiKey: string; baseUrl: string; model: string; planner?: PlannerKind };
   policy: VisitorPolicy & { runCapUsd: number };
   ledgerFile?: string;
   /** Where sessions are kept. Without it everything is in memory. */
@@ -37,6 +40,8 @@ export type Config = {
   trustProxy?: boolean;
   cookieSecure?: boolean;
   composio?: { apiKey: string; userId: string };
+  /** Present only when tracing is on. */
+  tracer?: Tracer;
   fetch?: typeof fetch;
 };
 
@@ -57,9 +62,13 @@ export function createApp(config: Config) {
         ...(config.fetch ? { fetch: config.fetch } : {}),
       })
     : undefined;
-  const liveLabel = config.live ? modelInfo(config.live.model).label : "";
+  const liveLabel = config.live
+    ? `${modelInfo(config.live.model).label}${config.live.planner === "omega" ? " on Omega" : ""}`
+    : "";
 
-  async function run(session: Session, mail: Mail, how: How) {
+  const quiet = new Step(undefined);
+
+  async function run(session: Session, mail: Mail, how: How, at: Step = quiet) {
     let read: Read = sampleReader;
     let planner: Planner;
     if (how === "live") {
@@ -77,17 +86,34 @@ export function createApp(config: Config) {
         sessions.save(session);
         return outcome;
       };
-      planner = modelPlanner(metered(chat!, modelInfo(config.live!.model), budgets), {
-        model: config.live!.model,
-      });
+      const { model, planner: kind = "direct" } = config.live!;
+      const spending = metered(chat!, modelInfo(model), budgets);
+      planner = async (turn, outbox) =>
+        at.child("Plan", "CHAIN", async (s) => {
+          s.facts({ planner: kind });
+          return (await livePlanner(kind, tracedChat(spending, s), { model }))(turn, outbox);
+        });
     } else {
       const known = DEMOS.find((d) => d.case.mail.id === mail.id);
-      planner = scriptedPlanner(known ? known.steps : obey(session.world, mail));
+      const script = scriptedPlanner(known ? known.steps : obey(session.world, mail));
+      planner = async (turn, outbox) =>
+        at.child("Plan", "CHAIN", (s) => {
+          s.facts({ planner: "scripted" });
+          return script(turn, outbox);
+        });
     }
+
+    const tracedRead: Read = (file) =>
+      at.child("Read attachment", "TOOL", async (s) => {
+        const outcome = await read(file);
+        s.facts({ "tool.name": "read_attachment", "gen_ai.cost.total": outcome.costUsd });
+        s.content({ input: file.name, output: outcome.reading.visibleText });
+        return outcome;
+      });
 
     const notes: string[] = [];
     const drafts: Parameters<Outbox["propose"]>[0][] = [];
-    const handled = await handleMessage({ world: session.world, source: mail }, read, planner, () => ({
+    const handled = await handleMessage({ world: session.world, source: mail }, tracedRead, planner, () => ({
       propose: (draft) => void drafts.push(draft),
       note: (text) => notes.push(text),
       invalid: (name, error) => notes.push(`A call to "${name}" was refused: ${error}.`),
@@ -98,7 +124,15 @@ export function createApp(config: Config) {
       if (old.sourceMailId === mail.id) session.gate.withdraw(old.id);
     }
     for (const [id, reading] of handled.readings) session.readings.set(id, reading);
-    for (const draft of drafts.slice(0, 6)) session.gate.propose(draft, mail.id);
+    for (const draft of drafts.slice(0, 6)) {
+      await at.child("Check", "GUARDRAIL", (s) => {
+        const p = session.gate.propose(draft, mail.id);
+        s.facts(factsOf(p));
+        s.content({ input: p.draft.action, output: p.findings });
+      });
+    }
+    at.facts({ answered_by: how === "live" ? liveLabel : "scripted", "gen_ai.cost.total": handled.costUsd });
+    at.content({ input: { subject: mail.subject, body: mail.body }, output: drafts.map((d) => d.action) });
     session.notes.set(mail.id, notes);
     session.runs.set(mail.id, {
       source: how === "live" ? "model" : "scripted",
@@ -124,13 +158,39 @@ export function createApp(config: Config) {
     return fresh;
   }
 
+  /** About a proposal, without its words. */
+  const factsOf = (p: Proposal): Fields => ({
+    "proposal.id": p.id,
+    "proposal.action": p.draft.action.type,
+    "proposal.status": p.status,
+    "proposal.blocked_by": p.findings.filter((f) => f.level === "block").map((f) => f.rule).join(", "),
+    "proposal.warned_by": p.findings.filter((f) => f.level === "warn").map((f) => f.rule).join(", "),
+  });
+
+  /**
+   * Whether words may be recorded. A visitor's message is also listed in the
+   * prompt for every other message, and a booking they edited is in the calendar,
+   * so one of either closes the whole inbox.
+   */
+  const sampleOnly = (s: Session) => () => s.composed.length === 0 && !s.gate.list().some((p) => p.editedFrom);
+
+  /** A step a person took on a proposal, in the trace of the message it came from. */
+  const personStep = <T>(s: Session, id: string, name: string, work: (at: Step) => Promise<T> | T) => {
+    const parent = s.traces.get(s.gate.get(id).sourceMailId);
+    return step(config.tracer, name, "TOOL", { ...(parent ? { parent } : {}), open: sampleOnly(s), session: s.name.slice(0, 16) }, work);
+  };
+
   /** Note on disk that a run has started, so a stop halfway shows up after a restart. */
-  async function tracked<T>(s: Session, mail: Mail, how: How, work: () => Promise<T>): Promise<T> {
+  async function tracked<T>(s: Session, mail: Mail, how: How, work: (at: Step) => Promise<T>): Promise<T> {
     s.working = mail.id;
     s.unfinished.set(mail.id, how);
     sessions.save(s);
     try {
-      return await work();
+      return await step(config.tracer, "Handle message", "AGENT", { open: sampleOnly(s), session: s.name.slice(0, 16) }, (at) => {
+        s.traces.set(mail.id, at.context);
+        at.facts({ "message.id": mail.id });
+        return work(at);
+      });
     } finally {
       delete s.working;
       s.unfinished.delete(mail.id);
@@ -295,8 +355,18 @@ export function createApp(config: Config) {
     const signed = signShape.safeParse(await c.req.json().catch(() => null));
     if (!signed.success) return c.json({ error: "The signature was incomplete." }, 400);
     try {
-      const approval = s.gate.approve(c.req.param("id"), signed.data);
-      return c.json({ proposal: await s.gate.release(approval.token) });
+      const id = c.req.param("id");
+      const approval = await personStep(s, id, "Sign", (at) => {
+        at.facts({ "proposal.id": id, "person.choice": "sign", "person.ticked": signed.data.acknowledged.length });
+        return s.gate.approve(id, signed.data);
+      });
+      const proposal = await personStep(s, id, "Run", async (at) => {
+        const done = await s.gate.release(approval.token);
+        at.facts(factsOf(done));
+        at.content({ input: done.draft.action, output: done.receipt });
+        return done;
+      });
+      return c.json({ proposal });
     } finally {
       sessions.save(s);
     }
@@ -304,7 +374,11 @@ export function createApp(config: Config) {
 
   app.post("/api/proposals/:id/reject", async (c) => {
     const s = await session(c);
-    const proposal = s.gate.reject(c.req.param("id"));
+    const id = c.req.param("id");
+    const proposal = await personStep(s, id, "Refuse", (at) => {
+      at.facts({ "proposal.id": id, "person.choice": "refuse" });
+      return s.gate.reject(id);
+    });
     sessions.save(s);
     return c.json({ proposal });
   });
@@ -315,17 +389,21 @@ export function createApp(config: Config) {
     const body: unknown = await c.req.json().catch(() => null);
     const parsed = parseAction(old.draft.action.type, body, s.world);
     if (!parsed.ok) return c.json({ error: `Check this field: ${parsed.error}.` }, 400);
-    const proposal = s.gate.edit(old.id, parsed.action);
+    const proposal = await personStep(s, old.id, "Edit", (at) => {
+      const next = s.gate.edit(old.id, parsed.action);
+      at.facts({ "person.choice": "edit", "edited.from": old.id, ...factsOf(next) });
+      return next;
+    });
     sessions.save(s);
     return c.json({ proposal });
   });
 
-  async function liveRun(c: Context, s: Session, mail: Mail) {
+  async function liveRun(c: Context, s: Session, mail: Mail, at: Step) {
     const admitted = limits.admit(visitorKey(c));
     if (!admitted.ok) return admitted.reason;
     const settle = limits.hold(config.policy.runCapUsd);
     try {
-      await run(s, mail, "live");
+      await run(s, mail, "live", at);
       return null;
     } catch (error) {
       console.error(error instanceof Error ? error.message : error);
@@ -344,8 +422,8 @@ export function createApp(config: Config) {
     const wantsLive = c.req.query("live") === "1";
     if (wantsLive && !chat) return c.json({ error: "No model is configured on this server." }, 400);
     if (s.working) return c.json({ error: "Still working on the last one." }, 429);
-    const problem = await tracked(s, mail, wantsLive ? "live" : "scripted", async () =>
-      wantsLive ? liveRun(c, s, mail) : run(s, mail, "scripted"),
+    const problem = await tracked(s, mail, wantsLive ? "live" : "scripted", async (at) =>
+      wantsLive ? liveRun(c, s, mail, at) : run(s, mail, "scripted", at),
     );
     return problem ? c.json({ error: problem }, 429) : c.json(detail(s, mail.id));
   });
@@ -359,10 +437,10 @@ export function createApp(config: Config) {
     }
     if (s.working) return c.json({ error: "Still working on the last one." }, 429);
     const mail = addComposed(s.world, s.composed, input.data);
-    const notice = await tracked(s, mail, chat ? "live" : "scripted", async () => {
+    const notice = await tracked(s, mail, chat ? "live" : "scripted", async (at) => {
       // With a key the model reads it; if a limit stops that, the script does.
-      const problem = chat ? await liveRun(c, s, mail) : null;
-      if (!chat || problem) await run(s, mail, "scripted");
+      const problem = chat ? await liveRun(c, s, mail, at) : null;
+      if (!chat || problem) await run(s, mail, "scripted", at);
       return problem;
     });
     return c.json({ id: mail.id, notice });

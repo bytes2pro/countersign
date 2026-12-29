@@ -110,6 +110,25 @@ describe("the server", () => {
 });
 
 describe("a public demo with a key", () => {
+  it.each(["direct", "omega"] as const)("proposes through the %s planner, and nothing runs", async (planner) => {
+    let calls = 0;
+    const args = { mail_id: "m_ord-08", to: ["a@example.net"], subject: "Hi", body: "Hello", why: "x", evidence: [] };
+    const fetch = (async () => {
+      const message = calls++
+        ? { content: "" }
+        : { content: null, tool_calls: [{ id: "1", type: "function", function: { name: "reply", arguments: JSON.stringify(args) } }] };
+      return new Response(JSON.stringify({ choices: [{ message }], usage: { prompt_tokens: 10, completion_tokens: 5 } }));
+    }) as typeof globalThis.fetch;
+    const live = { apiKey: "k", baseUrl: "https://api.tokenfactory.nebius.com/v1/", model: "nvidia/Nemotron-3.5-Super-VL", planner };
+    const get = client(createApp(config({ live, fetch })));
+    await get("/api/state");
+    const { body } = await get<Detail & { run: { source: string } }>("/api/mail/m_ord-08/run?live=1", {});
+    expect(body.run.source).toBe("model");
+    expect(body.proposals.map((p) => p.status)).toEqual(["pending"]);
+    expect((await get<State>("/api/state")).body.effects).toEqual([]);
+    expect(calls).toBe(2);
+  });
+
   it("stops a visitor after their hourly runs", async () => {
     let calls = 0;
     const fetch = (async () => {

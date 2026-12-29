@@ -5,6 +5,8 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { join, relative, resolve } from "node:path";
 import { modelInfo } from "../agent/models";
 import { assertNebiusUrl, DEFAULT_BASE_URL } from "../agent/nebius";
+import { plannerKind } from "../agent/planners";
+import { tracingFromEnv } from "../trace";
 import { type Config, createApp } from "./app";
 
 const env = process.env;
@@ -36,7 +38,7 @@ if (env.NEBIUS_API_KEY) {
   // Fail at start, not on a visitor's first click.
   assertNebiusUrl(baseUrl);
   modelInfo(model);
-  config.live = { apiKey: env.NEBIUS_API_KEY, baseUrl, model };
+  config.live = { apiKey: env.NEBIUS_API_KEY, baseUrl, model, planner: plannerKind(env.COUNTERSIGN_PLANNER) };
 }
 
 if (env.COUNTERSIGN_EXECUTOR === "composio") {
@@ -46,6 +48,9 @@ if (env.COUNTERSIGN_EXECUTOR === "composio") {
   config.composio = { apiKey: env.COMPOSIO_API_KEY, userId: env.COMPOSIO_USER_ID };
 }
 
+const tracing = await tracingFromEnv(env);
+if (tracing) config.tracer = tracing.tracer;
+
 const app = createApp(config);
 const dist = relative(process.cwd(), fileURLToPath(new URL("../../dist", import.meta.url))) || ".";
 
@@ -54,10 +59,15 @@ if (!existsSync(`${dist}/index.html`)) {
 }
 app.use("*", serveStatic({ root: dist }));
 
-// Every change is already on disk, so stopping at once is safe. A container needs this to stop at all.
-for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(0));
+// Every change is already on disk, so this only waits a moment for the last traces to leave.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => {
+    const patience = new Promise((resolve) => setTimeout(resolve, 2000));
+    void Promise.race([tracing?.stop(), patience]).catch(() => {}).finally(() => process.exit(0));
+  });
+}
 
 serve({ fetch: app.fetch, port, hostname: host }, (info) => {
-  const mode = config.live ? `live, ${config.live.model}` : "scripted sample agent, no key";
-  console.log(`Countersign on http://localhost:${info.port} (${mode})`);
+  const mode = config.live ? `live, ${config.live.model}, ${config.live.planner} planner` : "scripted sample agent, no key";
+  console.log(`Countersign on http://localhost:${info.port} (${mode}${tracing ? ", traced to Future AGI" : ""})`);
 });

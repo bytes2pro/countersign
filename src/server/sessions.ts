@@ -1,5 +1,6 @@
 /** Visitor sessions: built from the sample inbox, saved after each change, restored at start. */
 import { randomBytes } from "node:crypto";
+import type { SpanContext } from "@opentelemetry/api";
 import { z } from "zod";
 import { sampleReading } from "../bench/documents";
 import { baseWorld } from "../bench/world";
@@ -45,6 +46,8 @@ export type Session = {
   composed: Composed[];
   /** Runs that started. One that is still here after a restart was cut off. */
   unfinished: Map<string, How>;
+  /** The trace each message was handled in, so a signature later joins it. Not kept across restarts. */
+  traces: Map<string, SpanContext>;
   /** The message being worked on in this process, if any. */
   working?: string;
   seen: number;
@@ -172,6 +175,7 @@ export class Sessions {
       notes: new Map(saved?.notes),
       runs: new Map(saved?.runs),
       unfinished: new Map(saved?.unfinished),
+      traces: new Map(),
       seen: Math.min(saved?.seen ?? Infinity, this.#now()),
       savedAt: 0,
       saved: true,
