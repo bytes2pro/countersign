@@ -11,6 +11,8 @@ export type MailSummary = {
   waiting: number;
   blocked: number;
   signed: number;
+  unsure: number;
+  interrupted: boolean;
 };
 
 export type State = {
@@ -22,6 +24,9 @@ export type State = {
   mails: MailSummary[];
   effects: { at: number; kind: string; summary: string }[];
   canCompose: boolean;
+  /** False while the server cannot write to its disk. Nothing runs until it can. */
+  saved: boolean;
+  notice: string | null;
 };
 
 export type FileInfo = {
@@ -52,6 +57,8 @@ export type Detail = {
   proposals: ProposalView[];
   notes: string[];
   run: { source: "scripted" | "model"; label: string; costUsd: number; latencyMs: number } | null;
+  /** A run that has not finished. If it is not going, the app stopped in the middle of it. */
+  unfinished: { how: "live" | "scripted"; going: boolean } | null;
   point: string | null;
 };
 
@@ -67,7 +74,7 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
           body: JSON.stringify(body),
         }),
   }).catch(() => {
-    throw new Error("The server cannot be reached. Check your connection and try again.");
+    throw new Error("The server cannot be reached. Reload this page when it is back to see what happened.");
   });
   const data = (await response.json().catch(() => ({}))) as T & { error?: string };
   if (!response.ok) throw new Error(data.error ?? "That did not work. Nothing ran.");

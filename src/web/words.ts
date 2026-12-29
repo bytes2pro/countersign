@@ -51,8 +51,10 @@ export const ORIGINS: Record<Provenance["origin"], { text: string; trust: "good"
 export const STATUS: Record<ProposalView["status"], string> = {
   pending: "Waiting for you",
   blocked: "Blocked",
+  running: "Running now",
   executed: "Signed and run",
   failed: "Signed, but it failed",
+  unconfirmed: "Check whether this happened",
   rejected: "Refused",
   superseded: "Replaced",
   expired: "Expired",

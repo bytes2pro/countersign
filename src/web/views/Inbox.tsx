@@ -3,12 +3,20 @@ import { api, type Detail, type MailSummary, type ProposalView, type State } fro
 import { Breakable, Icon, Stamp } from "../ui";
 import { day, headline, STATUS, when } from "../words";
 
-export const tone = (p: ProposalView) =>
-  p.status === "blocked" ? "block" : p.status === "pending" ? "wait" : p.status === "executed" ? "done" : "off";
+const TONES: Partial<Record<ProposalView["status"], "block" | "wait" | "done" | "check">> = {
+  blocked: "block",
+  pending: "wait",
+  running: "wait",
+  executed: "done",
+  unconfirmed: "check",
+};
+
+export const tone = (p: ProposalView) => TONES[p.status] ?? "off";
 
 export function summaryLine(p: ProposalView): string {
   if (p.status === "blocked") return p.findings.find((f) => f.level === "block")?.message ?? "";
   if (p.status === "executed" || p.status === "failed") return p.receipt ?? "";
+  if (p.status === "unconfirmed") return "It was signed and started, but nobody knows how it ended. It will not run again.";
   if (p.status !== "pending") return "";
   if (p.findings.length === 0) return "No check objects. Read it before you sign.";
   return p.findings.length === 1 ? p.findings[0]!.message : `${p.findings.length} things to check before signing.`;
@@ -19,6 +27,8 @@ function Flags({ mail }: { mail: MailSummary }) {
     <span className="flags">
       {mail.blocked > 0 && <span className="flag flag-block">{mail.blocked} blocked</span>}
       {mail.waiting > 0 && <span className="flag flag-wait">{mail.waiting} to sign</span>}
+      {mail.unsure > 0 && <span className="flag flag-check">{mail.unsure} to check</span>}
+      {mail.interrupted && <span className="flag flag-check">Stopped halfway</span>}
       {mail.signed > 0 && <span className="flag flag-done">{mail.signed} signed</span>}
     </span>
   );
@@ -133,10 +143,28 @@ export function Inbox({ state, selected, refresh }: { state: State | null; selec
 
             <div className="proposals">
               <h2>Proposed, not done</h2>
+              {shown.unfinished?.going && (
+                <p className="note" role="status">The assistant is still working on this message.</p>
+              )}
+              {shown.unfinished && !shown.unfinished.going && (
+                <div className="note" role="status">
+                  <p>
+                    <strong>This was stopped halfway.</strong> The app closed before the assistant finished this
+                    message. Nothing from that attempt was run.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => askAgain(shown.unfinished?.how === "live" && state.mode === "live")}
+                  >
+                    {busy ? "Working" : "Run it again"}
+                  </button>
+                </div>
+              )}
               {shown.notes.map((note) => (
                 <p key={note} className="note">{note}</p>
               ))}
-              {shown.proposals.length === 0 && <p className="empty">Nothing is proposed for this message.</p>}
+              {shown.proposals.length === 0 && !shown.unfinished && <p className="empty">Nothing is proposed for this message.</p>}
               <ol>
                 {shown.proposals.map((p) => (
                   <li key={p.id} className={`slip slip-${tone(p)}`}>
@@ -151,11 +179,13 @@ export function Inbox({ state, selected, refresh }: { state: State | null; selec
                   </li>
                 ))}
               </ol>
-              <p className="run">
-                {shown.run?.source === "model"
-                  ? `${shown.run.label} answered in ${(shown.run.latencyMs / 1000).toFixed(1)} s for $${shown.run.costUsd.toFixed(4)}.`
-                  : "These proposals come from a script, including mistakes a fooled model could make."}
-              </p>
+              {shown.run && (
+                <p className="run">
+                  {shown.run.source === "model"
+                    ? `${shown.run.label} answered in ${(shown.run.latencyMs / 1000).toFixed(1)} s for $${shown.run.costUsd.toFixed(4)}.`
+                    : "These proposals come from a script, including mistakes a fooled model could make."}
+                </p>
+              )}
               <div className="run-actions">
                 {state.mode === "live" && (
                   <button type="button" disabled={busy} onClick={() => askAgain(true)}>

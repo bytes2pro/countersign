@@ -47,7 +47,7 @@ export function Icon({ name }: { name: keyof typeof ICONS }) {
   );
 }
 
-export function Stamp({ tone, children }: { tone: "block" | "wait" | "done" | "off"; children: ReactNode }) {
+export function Stamp({ tone, children }: { tone: "block" | "wait" | "done" | "check" | "off"; children: ReactNode }) {
   return <span className={`stamp stamp-${tone}`}>{children}</span>;
 }
 

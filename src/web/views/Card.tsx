@@ -254,6 +254,7 @@ export function Card({ id, state }: { id: string; state: State | null }) {
     );
   }
 
+  const signed = ["running", "executed", "failed", "unconfirmed"].includes(p.status);
   const open = p.status === "pending" || p.status === "blocked";
   const warnings = p.findings.filter((f) => f.level === "warn");
   const blocks = p.findings.filter((f) => f.level === "block");
@@ -371,10 +372,10 @@ export function Card({ id, state }: { id: string; state: State | null }) {
             </p>
             <p className="countersign">
               <span className={`pen ${justSigned ? "drawing" : ""}`}>
-                {(p.status === "executed" || p.status === "failed") && <Signature />}
+                {signed && <Signature />}
               </span>
               <span className="under">
-                Countersigned by {p.status === "executed" || p.status === "failed" ? state?.owner.name : ""}
+                Countersigned by {signed ? state?.owner.name : ""}
               </span>
             </p>
           </div>
@@ -382,6 +383,22 @@ export function Card({ id, state }: { id: string; state: State | null }) {
           {error && <p className="error" role="alert">{error}</p>}
           {p.status === "executed" && <p className="receipt" role="status">{p.receipt}</p>}
           {p.status === "failed" && <p className="error" role="status">{p.receipt}</p>}
+          {p.status === "running" && <p role="status">Signed. It is running now.</p>}
+          {p.status === "unconfirmed" && (
+            <div className="note" role="status">
+              <p>
+                <strong>Check whether this happened.</strong>{" "}
+                {p.receipt ??
+                  "You signed this and it was started, but the app stopped before the result was recorded. It may or may not have gone through."}
+              </p>
+              <p>
+                {state?.sandbox === false
+                  ? "Look in your sent mail or calendar."
+                  : "This is the sandbox, so no email or payment left it either way."}{" "}
+                This card will not run again and cannot be signed again. If it did not happen, ask for a new proposal.
+              </p>
+            </div>
+          )}
           {p.status === "rejected" && <p role="status">You refused this. Nothing ran.</p>}
           {p.status === "expired" && <p role="status">This expired. Go back and ask for a new proposal.</p>}
           {p.status === "blocked" && (
@@ -431,7 +448,7 @@ export function Card({ id, state }: { id: string; state: State | null }) {
       <aside className="source" aria-label="Source">
         {p.files.length > 0 && (
           <div className="leaving">
-            <h2>{p.status === "executed" ? "What was sent" : "What would be sent"}</h2>
+            <h2>{p.status === "executed" ? "What was sent" : p.status === "unconfirmed" ? "What may have been sent" : "What would be sent"}</h2>
             {p.files.map((file) => (
               <figure key={file.id}>
                 <a href={`/api/files/${file.id}/original`} target="_blank" rel="noreferrer">

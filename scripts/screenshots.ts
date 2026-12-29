@@ -1,25 +1,32 @@
 /**
  * Serves the built app in this process, photographs it in a headless browser and
  * exits. `pnpm screenshots` writes the set in screenshots/. Pass `--review <dir>`
- * for every view at 390 px and 1280 px, light and dark.
+ * for every view at 390 px and 1280 px, light and dark, or `--stopped <dir>` for
+ * what the page shows after the app was stopped in the middle of something.
  */
-import { mkdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { relative } from "node:path";
+import { join, relative } from "node:path";
 import { type Browser, chromium, type Page } from "playwright";
-import { createApp } from "../src/server/app";
+import { type Config, createApp } from "../src/server/app";
 
 const review = process.argv.indexOf("--review");
+const stopped = process.argv.indexOf("--stopped");
 const out =
-  review > 0 ? process.argv[review + 1]! : fileURLToPath(new URL("../screenshots/", import.meta.url));
+  Math.max(review, stopped) > 0 ? process.argv[Math.max(review, stopped) + 1]! : fileURLToPath(new URL("../screenshots/", import.meta.url));
 mkdirSync(out, { recursive: true });
 
-const app = createApp({ policy: { runCapUsd: 0.05, dayCapUsd: 1, perHour: 5, perDay: 15 } });
-app.use("*", serveStatic({ root: relative(process.cwd(), fileURLToPath(new URL("../dist", import.meta.url))) }));
+function boot(extra: Partial<Config> = {}) {
+  const app = createApp({ policy: { runCapUsd: 0.05, dayCapUsd: 1, perHour: 5, perDay: 15 }, ...extra });
+  app.use("*", serveStatic({ root: relative(process.cwd(), fileURLToPath(new URL("../dist", import.meta.url))) }));
+  return app;
+}
+let app = boot();
 
-const server = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" });
+const server = serve({ fetch: (request, env) => app.fetch(request, env), port: 0, hostname: "127.0.0.1" });
 await new Promise((resolve) => server.once("listening", resolve));
 const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 
@@ -60,7 +67,7 @@ async function shoot(page: Page, name: string, fullPage = false) {
 }
 
 /** The card for the first proposal on a message that matches the status. */
-async function card(page: Page, mail: string, status: "Blocked" | "Waiting for you") {
+async function card(page: Page, mail: string, status: "Blocked" | "Waiting for you" | "Check whether this happened") {
   await go(page, `#/mail/${mail}`, `.message h2`);
   const slip = page.locator(".slip", { hasText: status }).first();
   await slip.waitFor();
@@ -71,7 +78,34 @@ async function card(page: Page, mail: string, status: "Blocked" | "Waiting for y
 
 const browser = await chromium.launch();
 try {
-  if (review > 0) {
+  if (stopped > 0) {
+    for (const [width, scheme] of [[1280, "light"], [390, "dark"]] as const) {
+      const dataDir = mkdtempSync(join(tmpdir(), "cs-stopped-"));
+      const never = () => new Promise<never>(() => {});
+      app = boot({
+        dataDir,
+        executor: never,
+        live: { apiKey: "none", baseUrl: "https://api.tokenfactory.nebius.com/v1/", model: "nvidia/Nemotron-3.5-Super-VL" },
+        fetch: never,
+      });
+      const page = await open(browser, width, scheme);
+      await card(page, "m_ord-05", "Waiting for you");
+      await page.getByRole("button", { name: "Countersign and run" }).click();
+      await go(page, "#/mail/m_eag-04", ".message h2");
+      await page.getByRole("button", { name: /^Ask / }).click();
+      await page.waitForTimeout(300);
+      // Neither ever answers. A second app on the same folder is what a restart looks like.
+      app = boot({ dataDir });
+      await page.reload();
+      await page.waitForSelector(".note");
+      await shoot(page, `${width}-${scheme}-1-stopped-halfway`, true);
+      await card(page, "m_ord-05", "Check whether this happened");
+      await shoot(page, `${width}-${scheme}-2-check`, true);
+      await go(page, "#/", ".list li a");
+      await shoot(page, `${width}-${scheme}-3-inbox`);
+      await page.context().close();
+    }
+  } else if (review > 0) {
     for (const [width, scheme] of [[1280, "light"], [1280, "dark"], [390, "light"], [390, "dark"]] as const) {
       const page = await open(browser, width, scheme);
       const tag = `${width}-${scheme}`;

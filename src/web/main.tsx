@@ -65,6 +65,12 @@ function App() {
       </header>
       <main id="main" tabIndex={-1}>
         {error && <p className="error" role="alert">{error}</p>}
+        {state?.notice && <p className="note" role="status">{state.notice}</p>}
+        {state && !state.saved && (
+          <p className="note" role="status">
+            This inbox cannot be saved right now, so nothing will run until it can.
+          </p>
+        )}
         {route.view === "benchmark" ? (
           <Bench />
         ) : route.view === "card" ? (
