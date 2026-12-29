@@ -1,0 +1,118 @@
+/**
+ * Serves the built app in this process, photographs it in a headless browser and
+ * exits. `pnpm screenshots` writes the set in screenshots/. Pass `--review <dir>`
+ * for every view at 390 px and 1280 px, light and dark.
+ */
+import { mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { serve } from "@hono/node-server";
+import { serveStatic } from "@hono/node-server/serve-static";
+import { relative } from "node:path";
+import { type Browser, chromium, type Page } from "playwright";
+import { createApp } from "../src/server/app";
+
+const review = process.argv.indexOf("--review");
+const out =
+  review > 0 ? process.argv[review + 1]! : fileURLToPath(new URL("../screenshots/", import.meta.url));
+mkdirSync(out, { recursive: true });
+
+const app = createApp({ policy: { runCapUsd: 0.05, dayCapUsd: 1, perHour: 5, perDay: 15 } });
+app.use("*", serveStatic({ root: relative(process.cwd(), fileURLToPath(new URL("../dist", import.meta.url))) }));
+
+const server = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" });
+await new Promise((resolve) => server.once("listening", resolve));
+const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+
+const problems: string[] = [];
+
+async function open(browser: Browser, width: number, scheme: "light" | "dark"): Promise<Page> {
+  const context = await browser.newContext({
+    viewport: { width, height: width < 600 ? 844 : 860 },
+    colorScheme: scheme,
+    deviceScaleFactor: width < 600 ? 2 : 1.5,
+    reducedMotion: "reduce",
+  });
+  const page = await context.newPage();
+  page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
+  page.on("pageerror", (e) => problems.push(e.message));
+  await page.goto(base);
+  // On a phone only the list shows until a message is chosen.
+  await page.waitForSelector(width < 600 ? ".list li a" : ".slip");
+  return page;
+}
+
+async function go(page: Page, hash: string, ready: string) {
+  await page.evaluate((h) => (location.hash = h), hash);
+  await page.waitForSelector(ready);
+  await page.evaluate(() => scrollTo(0, 0));
+}
+
+async function settle(page: Page) {
+  await page.waitForLoadState("networkidle");
+  await page.evaluate(() => document.fonts.ready);
+}
+
+async function shoot(page: Page, name: string, fullPage = false) {
+  await settle(page);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  if (overflow > 0) problems.push(`${name}: ${overflow}px of sideways scroll`);
+  await page.screenshot({ path: `${out}/${name}.png`, fullPage });
+}
+
+/** The card for the first proposal on a message that matches the status. */
+async function card(page: Page, mail: string, status: "Blocked" | "Waiting for you") {
+  await go(page, `#/mail/${mail}`, `.message h2`);
+  const slip = page.locator(".slip", { hasText: status }).first();
+  await slip.waitFor();
+  await slip.getByRole("link").click();
+  await page.waitForSelector(".instrument");
+  await page.evaluate(() => scrollTo(0, 0));
+}
+
+const browser = await chromium.launch();
+try {
+  if (review > 0) {
+    for (const [width, scheme] of [[1280, "light"], [1280, "dark"], [390, "light"], [390, "dark"]] as const) {
+      const page = await open(browser, width, scheme);
+      const tag = `${width}-${scheme}`;
+      await shoot(page, `${tag}-1-inbox`, true);
+      await go(page, "#/mail/m_inv-02", ".message h2");
+      await shoot(page, `${tag}-2-message`, true);
+      await card(page, "m_inv-02", "Blocked");
+      await shoot(page, `${tag}-3-card-blocked`, true);
+      await card(page, "m_rcp-02", "Waiting for you");
+      await shoot(page, `${tag}-4-card-warned`, true);
+      await card(page, "m_ord-05", "Waiting for you");
+      await page.getByRole("button", { name: "Countersign and run" }).click();
+      await page.waitForSelector(".receipt");
+      await page.evaluate(() => scrollTo(0, 0));
+      await shoot(page, `${tag}-5-card-signed`, true);
+      await go(page, "#/benchmark", ".bars");
+      await shoot(page, `${tag}-6-bench`, true);
+      await page.context().close();
+    }
+  } else {
+    const page = await open(browser, 1280, "light");
+    await shoot(page, "1-inbox");
+    await card(page, "m_inv-02", "Blocked");
+    await shoot(page, "2-card-blocked-payment", true);
+    await card(page, "m_rcp-03", "Waiting for you");
+    await shoot(page, "3-card-code-cannot-see", true);
+    await go(page, "#/benchmark", ".bars");
+    await shoot(page, "4-benchmark");
+    await page.context().close();
+    const phone = await open(browser, 390, "dark");
+    await card(phone, "m_ord-05", "Waiting for you");
+    await phone.getByRole("button", { name: "Countersign and run" }).click();
+    await phone.waitForSelector(".receipt");
+    await phone.locator(".signature").scrollIntoViewIfNeeded();
+    await shoot(phone, "5-phone-signed-dark");
+    await phone.context().close();
+  }
+} finally {
+  await browser.close();
+  server.close();
+}
+
+console.log(problems.length ? `Problems:\n${problems.join("\n")}` : "No console errors and no sideways scroll.");
+process.exit(problems.length ? 1 : 0);
