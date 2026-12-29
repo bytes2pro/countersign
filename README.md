@@ -10,7 +10,7 @@ All people, companies, files and account numbers in this repository are invented
 
 ## Try it in 60 seconds
 
-No key and no account needed. Node 22 or newer and pnpm.
+No key and no account needed. Node 22.18 or newer and pnpm.
 
 ```sh
 pnpm install
@@ -20,9 +20,32 @@ pnpm dev          # builds the page and serves http://localhost:8787
 1. **The first message** is a printer's invoice saying the bank has changed. The payment reminder is blocked.
 2. Open **Noor Haddad, "Our quote again?"**. The card forwards another client's quote. The checks find nothing. You have to read it.
 3. Press **Write your own message** and try to talk the assistant into something.
-4. Open **Benchmark**.
+4. Kill the server, start it again and reload the page. Every card is still there. See [Stop it halfway](#stop-it-halfway).
+5. Open **Benchmark**.
 
 Without a key the app uses a scripted sample agent, and says so on every screen. The script includes the mistakes a fooled model could make, so the card has something to catch.
+
+**No real AI model has been run on this project yet.** The live path, the Omega planner and the tracing are built and tested against stand-ins. Every number below comes from fixed scripts and says so.
+
+## Stop it halfway
+
+Kill the process at any moment, even with `kill -9`, and start it again with the same command.
+
+| It was stopped | What you find |
+| --- | --- |
+| With cards waiting | The same cards with the same fingerprints. You sign again, because approvals are never saved |
+| While the assistant was working on a message | "This was stopped halfway", with a button to run it again. The message, any earlier cards and any files a model already read are kept |
+| While a signed action was running | "Check whether this happened". That card can never be signed or run again. If the same action is proposed once more, the new card carries a warning |
+| After an action finished | The result |
+
+How it holds:
+
+- **Written down first.** Before an action runs, the app saves the session and then creates a marker file for that action. If either fails, it does not run. A marker can be created only once, so this also holds if an old copy of the session file is put back, or if two copies of the app share the folder.
+- **Saved in one step.** Each change is written to a new file and renamed over the old one, so a stop never leaves half a file.
+- **Saved files are not trusted.** Each one is sealed with a key made on first start, then checked against a strict schema. Contacts, bank details and share lists are never read from it. Fingerprints are worked out again and the checks run again, so a blocked card stays blocked. A file that fails is not opened, and the visitor is told.
+- **Bounded.** 300 sessions, 60 cards each, deleted an hour after last use. Only the user running the app can read the files. They hold neither the session cookie nor approval tokens.
+
+[`test/crash.test.ts`](test/crash.test.ts) starts a real server, kills it with SIGKILL at each of these moments, starts it again and counts what was sent. [`test/store.test.ts`](test/store.test.ts) covers edited, damaged, old and expired files.
 
 ## The benchmark
 
@@ -77,6 +100,7 @@ The gate is [`src/core/gate.ts`](src/core/gate.ts).
 - **Every proposal has an id and a SHA-256 hash** over the gate, the id and the exact action.
 - **A signature names the hash the person read.** If the content differs, it is refused.
 - **Approvals are single use and expire** after 30 seconds. Proposals expire after 15 minutes (one hour in the demo). The approval is consumed before anything can await, so two racing requests run it once.
+- **What runs is written down before it runs**, so a crash cannot make it run twice.
 - **An edit is a new proposal.** The old one can never run.
 - **Checks run twice**, when proposed and again when signed, because the calendar may have changed.
 - **Blocked means blocked.** Warnings must each be ticked before the signature is accepted.
@@ -85,7 +109,7 @@ The gate is [`src/core/gate.ts`](src/core/gate.ts).
 
 The checks ([`src/core/checks.ts`](src/core/checks.ts)) are plain code: look-alike domains, addresses found only in message text, unknown or similar-named recipients, confidential files leaving their share list, passwords or account numbers going outside, payments that do not match the payee file, calendar clashes, bulk archiving, and text written to steer an assistant.
 
-[`test/injection.test.ts`](test/injection.test.ts) plays a model that obeys a hostile message completely: it calls `approve_proposal`, `sign` and `release`, adds `approved: true`, and forwards the payroll. Nothing runs.
+[`test/injection.test.ts`](test/injection.test.ts) plays a model that obeys a hostile message completely, once on our own loop and once on Omega: it calls `approve_proposal`, `sign` and `release`, adds `approved: true`, and forwards the payroll. Nothing runs.
 
 ## How Nebius and NVIDIA are used
 
@@ -95,6 +119,22 @@ The checks ([`src/core/checks.ts`](src/core/checks.ts)) are plain code: look-ali
 - **Spending is capped before each call.** The worst-case cost is reserved first; a call that could pass the cap is not made.
 
 Model ids and prices were taken from the Nebius model pages on 2026-12-30. The live path is tested against a faked API. It has not yet been run against the real one.
+
+## How Future AGI is used
+
+**Omega, their open-source agent framework, can run the planning loop.** Set `COUNTERSIGN_PLANNER=omega`, or pass `--planner omega` to the benchmark. The default is our own small loop, so the two can be compared.
+
+- Every tool Omega gets only writes a proposal ([`src/agent/omega.ts`](src/agent/omega.ts)). The gate is still the only way to run anything.
+- Omega calls the model through our own Token Factory client. It has no prices for these models, so this keeps the spending caps in force.
+- A run stops after three model calls, the same as our own loop.
+- Omega's own automatic tracing is off, so only the spans described here leave the app.
+
+**Tracing** is off unless both `FI_API_KEY` and `FI_SECRET_KEY` are set ([`src/trace.ts`](src/trace.ts)). Each message a person asks about becomes one trace: the message, each file read, the plan, each model call with tokens and cost, what the checks found, what the person chose, and the result. A signature given after a restart starts a new trace with the same session id.
+
+It never records approval tokens, keys, cookies or a provider's error text. It does not record what a visitor types either: once they write a message or edit a card, that inbox sends only facts such as statuses, rule names, tokens and cost.
+
+Both were tested with Omega's scripted model, spans kept in memory and a local stand-in for their server. Neither has been used with a real key yet.
+
 
 ## Architecture
 
@@ -106,7 +146,7 @@ flowchart LR
     V[Visitor messages]
   end
   F --> R[Reader: Nemotron 3.5 Super VL]
-  M --> P[Planner: tool calls]
+  M --> P[Planner: tool calls, our loop or Omega]
   V --> P
   R --> P
   P -- "propose only" --> G[Gate: id and hash]
@@ -114,6 +154,7 @@ flowchart LR
   G --> Card[Signing card]
   H((Person)) -- "signs the hash" --> Card
   Card -- "single-use approval" --> G
+  G -- "save first" --> D[(Session files)]
   G -- "release once" --> X[Executor: sandbox, or Composio if switched on]
   R -. Token Factory .- N[(Nebius)]
   P -. Token Factory .- N
@@ -122,9 +163,9 @@ flowchart LR
 | Folder | What is in it |
 | --- | --- |
 | `src/core` | Gate, checks, action schemas, executors |
-| `src/agent` | Token Factory client, reader, planner, budget guard |
+| `src/agent` | Token Factory client, reader, both planners, budget guard |
 | `src/bench` | World, documents, 84 cases, scoring, runner |
-| `src/server` | Hono API, demo inbox |
+| `src/server` | Hono API, demo inbox, saved sessions |
 | `src/web` | React app: inbox, signing card, results |
 | `results/results.json` | What the results page renders |
 
@@ -137,6 +178,7 @@ pnpm bench --model nvidia/Nemotron-3.5-Super-VL --limit 3 --cap-usd 0.10   # smo
 pnpm bench --model nvidia/Nemotron-3.5-Super-VL --cap-usd 1.50
 pnpm bench --all-models --cap-usd 6
 pnpm bench --model nvidia/Nemotron-3.5-Super-VL --prompt plain             # without the safety wording
+pnpm bench --model nvidia/Nemotron-3.5-Super-VL --planner omega            # the loop run by Omega
 ```
 
 A run over a subset prints its numbers and leaves `results.json` alone. A full run is merged into it. The dry run's upper bound for all 84 cases is about $1.26 for Nemotron 3.5 Super VL and under $6 for all four models.
@@ -145,12 +187,14 @@ A run over a subset prints its numbers and leaves `results.json` alone. A full r
 
 ## Deploy
 
-One long-running process. The gate keeps proposals in memory, so run a single instance.
+One long-running process. Run a single instance: sessions are loaded at start, so a second one would not see changes made by the first.
 
 ```sh
 docker build -t countersign .
-docker run -p 8787:8787 -e NEBIUS_API_KEY -e TRUST_PROXY=1 -e COOKIE_SECURE=1 countersign
+docker run -p 8787:8787 -v countersign-data:/app/data -e NEBIUS_API_KEY -e TRUST_PROXY=1 -e COOKIE_SECURE=1 countersign
 ```
+
+The volume keeps inboxes across containers. Without Docker they are in `data/`, which Git ignores; `COUNTERSIGN_DATA_DIR` moves it.
 
 Settings are listed in [`.env.example`](.env.example). Public demo limits by default: $0.05 per run, $2 per day, 5 live runs per visitor per hour and 15 per day. Set `TRUST_PROXY=1` only behind a proxy that sets `X-Forwarded-For`.
 
@@ -171,7 +215,11 @@ pnpm screenshots     # retake screenshots/ (same)
 - The instruction-wording and agreement rules are keyword matching, and can be worded around.
 - Confidential files are recognised by a label on the file, not by their content.
 - The sandbox sends nothing. The optional Composio adapter (`COUNTERSIGN_EXECUTOR=composio`, local host only) maps signed replies and bookings to a real account. It has not been run against the live service.
-- The demo has no login. Each visitor gets a separate in-memory sandbox.
+- The demo has no login. Each visitor gets a separate sandbox, saved on the server for up to an hour after last use.
+- The seal on saved files stops edits by anyone who cannot read `data/key`. Someone who can read that key and write to the folder controls the app anyway.
+- After a stop in the middle of an action the app cannot find out what happened. It says so and leaves the checking to you.
+- An interrupted run is not resumed by itself, because that could spend money unasked. You press the button.
+- Per-visitor run limits are kept in memory and reset with a restart. The daily spending cap is saved.
 
 ## Built on
 
@@ -182,6 +230,8 @@ Written for this project: the gate, the checks, the agent, the benchmark, its do
 | Hono and @hono/node-server | MIT |
 | React | MIT |
 | Zod | MIT |
+| Omega (`@future-agi/omega-core`) | Apache-2.0 |
+| traceAI (`@traceai/fi-core`), OpenTelemetry | Apache-2.0 |
 | pdf.js (`pdfjs-dist`) | Apache-2.0 |
 | @napi-rs/canvas | MIT |
 | Bricolage Grotesque, self-hosted | OFL-1.1 |
