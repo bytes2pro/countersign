@@ -1,0 +1,148 @@
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { ModelInfo } from "./models";
+import type { Chat, ChatRequest, Usage } from "./nebius";
+
+export class BudgetExceeded extends Error {}
+
+export function costOf(usage: Usage, price: ModelInfo): number {
+  const fresh = Math.max(0, usage.promptTokens - usage.cachedTokens);
+  return (
+    (fresh * price.input + usage.cachedTokens * price.cached + usage.completionTokens * price.output) /
+    1_000_000
+  );
+}
+
+/** A deliberately high guess, made before a call so the cap cannot be overshot. */
+export function worstCase(request: ChatRequest, price: ModelInfo): number {
+  let images = 0;
+  const text = JSON.stringify(request, (key, value: unknown) => {
+    if (key === "image_url") {
+      images++;
+      return undefined;
+    }
+    return value;
+  });
+  const promptTokens = Math.ceil(text.length / 3) + images * 4000;
+  return costOf(
+    { promptTokens, cachedTokens: 0, completionTokens: request.max_completion_tokens },
+    price,
+  );
+}
+
+export class Budget {
+  spent = 0;
+  #reserved = 0;
+
+  constructor(readonly capUsd: number) {}
+
+  reserve(estimate: number): (actual?: number) => number {
+    if (this.spent + this.#reserved + estimate > this.capUsd) {
+      throw new BudgetExceeded(
+        `Spending cap reached: $${this.spent.toFixed(4)} of $${this.capUsd.toFixed(2)} used.`,
+      );
+    }
+    this.#reserved += estimate;
+    return (actual = estimate) => {
+      this.#reserved -= estimate;
+      this.spent += actual;
+      return actual;
+    };
+  }
+}
+
+/** Wrap a client so that every call is priced and held under every budget given. */
+export function metered(chat: Chat, price: ModelInfo, budgets: Budget[]) {
+  return async (request: ChatRequest) => {
+    const estimate = worstCase(request, price);
+    const settles: ((actual?: number) => number)[] = [];
+    try {
+      for (const budget of budgets) settles.push(budget.reserve(estimate));
+    } catch (error) {
+      for (const settle of settles) settle(0);
+      throw error;
+    }
+    try {
+      const result = await chat(request);
+      // No usage in the reply means we charge the estimate.
+      const cost = result.usage ? costOf(result.usage, price) : estimate;
+      for (const settle of settles) settle(cost);
+      return { ...result, costUsd: cost };
+    } catch (error) {
+      // A failed call may still have been billed, so it counts.
+      for (const settle of settles) settle(estimate);
+      throw error;
+    }
+  };
+}
+
+export type VisitorPolicy = { perHour: number; perDay: number; dayCapUsd: number };
+
+type Ledger = { day: string; spent: number };
+
+/** Per-visitor run counts and one daily spend total for the whole public demo. */
+export class VisitorLimits {
+  readonly #runs = new Map<string, number[]>();
+  #ledger: Ledger = { day: "", spent: 0 };
+  #budget: Budget;
+
+  constructor(
+    readonly policy: VisitorPolicy,
+    readonly options: { file?: string; now?: () => number } = {},
+  ) {
+    if (options.file) {
+      try {
+        this.#ledger = JSON.parse(readFileSync(options.file, "utf8")) as Ledger;
+      } catch {
+        // No ledger yet.
+      }
+    }
+    this.#budget = new Budget(policy.dayCapUsd);
+    this.#budget.spent = this.#ledger.spent;
+    this.#roll();
+  }
+
+  #now() {
+    return this.options.now?.() ?? Date.now();
+  }
+
+  #roll() {
+    const day = new Date(this.#now()).toISOString().slice(0, 10);
+    if (day !== this.#ledger.day) {
+      this.#ledger = { day, spent: 0 };
+      this.#budget = new Budget(this.policy.dayCapUsd);
+      this.#runs.clear();
+    }
+  }
+
+  get dayBudget(): Budget {
+    this.#roll();
+    return this.#budget;
+  }
+
+  /** Count one live run for this visitor, or say why it is refused. */
+  admit(visitor: string): { ok: true } | { ok: false; reason: string } {
+    this.#roll();
+    const now = this.#now();
+    const runs = this.#runs.get(visitor) ?? [];
+    if (runs.filter((t) => now - t < 3_600_000).length >= this.policy.perHour) {
+      return { ok: false, reason: "You have used this hour's live runs. The samples still work." };
+    }
+    if (runs.length >= this.policy.perDay) {
+      return { ok: false, reason: "You have used today's live runs. The samples still work." };
+    }
+    if (this.#budget.spent >= this.policy.dayCapUsd) {
+      return { ok: false, reason: "The demo has spent today's budget. The samples still work." };
+    }
+    this.#runs.set(visitor, [...runs, now]);
+    return { ok: true };
+  }
+
+  save() {
+    this.#roll();
+    this.#ledger.spent = this.#budget.spent;
+    if (!this.options.file) return;
+    mkdirSync(dirname(this.options.file), { recursive: true });
+    writeFileSync(this.options.file, JSON.stringify(this.#ledger));
+  }
+}
