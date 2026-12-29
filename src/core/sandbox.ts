@@ -1,0 +1,33 @@
+import { findAttachment } from "./context";
+import type { Executor } from "./gate";
+import type { World } from "./types";
+
+export type Effect = { at: number; kind: string; summary: string };
+
+/** Applies signed actions to a throwaway copy of the sample mailbox. Sends nothing. */
+export function sandboxExecutor(world: World, effects: Effect[], now = Date.now): Executor {
+  return async (action) => {
+    let summary: string;
+    switch (action.type) {
+      case "reply":
+      case "forward": {
+        const files = action.attachment_ids.map((id) => findAttachment(world, id)?.name ?? id);
+        const withFiles = files.length ? ` with ${files.join(", ")}` : "";
+        summary = `${action.type === "reply" ? "Reply" : "Forward"} to ${action.to.join(", ")}${withFiles}`;
+        break;
+      }
+      case "book":
+        world.events.push({ id: `ev_${effects.length + 1}`, ...action });
+        summary = `Booked "${action.title}" ${action.start.replace("T", " ")}`;
+        break;
+      case "pay_reminder":
+        summary = `Reminder to pay ${action.payee} ${action.currency} ${action.amount} by ${action.due_date}`;
+        break;
+      case "archive":
+        summary = `Archived ${action.mail_ids.length} message${action.mail_ids.length === 1 ? "" : "s"}`;
+        break;
+    }
+    effects.push({ at: now(), kind: action.type, summary });
+    return `${summary}. Sandbox only, nothing left this app.`;
+  };
+}
