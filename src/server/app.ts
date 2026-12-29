@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { getConnInfo } from "@hono/node-server/conninfo";
@@ -16,65 +15,39 @@ import { modelReader, type Read } from "../agent/reader";
 import { DOCS_DIR, pageImages } from "../agent/render";
 import { sampleReader, scriptedPlanner } from "../agent/scripted";
 import { RESULTS_FILE } from "../bench/results";
-import { DOCUMENTS, sampleReading } from "../bench/documents";
-import { baseWorld } from "../bench/world";
+import { DOCUMENTS } from "../bench/documents";
 import { parseAction } from "../core/actions";
-import { check } from "../core/checks";
 import { composioExecutor } from "../core/composio";
 import { findAttachment } from "../core/context";
-import { Gate, GateError, type Proposal } from "../core/gate";
-import { provenance } from "../core/provenance";
-import { type Effect, sandboxExecutor } from "../core/sandbox";
-import type { Mail, Reading, World } from "../core/types";
+import { type Executor, GateError, type Proposal } from "../core/gate";
+import type { Mail, Reading } from "../core/types";
 import { DEMOS } from "./demo";
 import { obey } from "./heuristic";
+import { addComposed, composeShape, type How, MAX_VISITOR_MAILS, type Session, Sessions } from "./sessions";
 
 export type Config = {
   /** Present only when a Nebius key is set. Without it the app is scripted. */
   live?: { apiKey: string; baseUrl: string; model: string };
   policy: VisitorPolicy & { runCapUsd: number };
   ledgerFile?: string;
+  /** Where sessions are kept. Without it everything is in memory. */
+  dataDir?: string;
+  /** Used by the tests to see what really ran. */
+  executor?: Executor;
   trustProxy?: boolean;
   cookieSecure?: boolean;
   composio?: { apiKey: string; userId: string };
   fetch?: typeof fetch;
 };
 
-type RunInfo = { source: "scripted" | "model"; label: string; costUsd: number; latencyMs: number };
-
-type Session = {
-  world: World;
-  gate: Gate;
-  readings: Map<string, Reading>;
-  effects: Effect[];
-  notes: Map<string, string[]>;
-  runs: Map<string, RunInfo>;
-  visitorMails: number;
-  busy: boolean;
-  seen: number;
-};
-
-const SESSION_TTL_MS = 60 * 60_000;
-const MAX_SESSIONS = 300;
-const MAX_VISITOR_MAILS = 5;
-
-const composeShape = z.strictObject({
-  name: z.string().trim().min(1).max(60),
-  // Reserved domains only, so nothing on the demo can name a real mailbox.
-  email: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .pipe(z.email())
-    .refine((e) => /@([a-z0-9-]+\.)*example\.(com|net|org)$/.test(e), "Use an example.com, .net or .org address."),
-  subject: z.string().trim().min(1).max(120),
-  body: z.string().trim().min(1).max(3000),
-});
-
 const signShape = z.strictObject({ hash: z.string().length(64), acknowledged: z.array(z.string()).max(40) });
 
 export function createApp(config: Config) {
-  const sessions = new Map<string, Session>();
+  const executor = config.executor ?? (config.composio ? composioExecutor(config.composio) : undefined);
+  const sessions = new Sessions({
+    ...(config.dataDir ? { dataDir: config.dataDir } : {}),
+    ...(executor ? { executor } : {}),
+  });
   const readingCache = new Map<string, Reading>();
   const limits = new VisitorLimits(config.policy, config.ledgerFile ? { file: config.ledgerFile } : {});
   const chat: Chat | undefined = config.live
@@ -86,7 +59,7 @@ export function createApp(config: Config) {
     : undefined;
   const liveLabel = config.live ? modelInfo(config.live.model).label : "";
 
-  async function run(session: Session, mail: Mail, how: "live" | "scripted") {
+  async function run(session: Session, mail: Mail, how: How) {
     let read: Read = sampleReader;
     let planner: Planner;
     if (how === "live") {
@@ -94,10 +67,14 @@ export function createApp(config: Config) {
       const budgets = [budget, limits.dayBudget];
       const reader = modelReader(metered(chat!, modelInfo(READER_MODEL), budgets), READER_MODEL);
       read = async (file) => {
-        const cached = readingCache.get(file.id);
+        const own = session.readings.get(file.id);
+        const cached = readingCache.get(file.id) ?? (own?.source === "model" ? own : undefined);
         if (cached) return { reading: cached, costUsd: 0, latencyMs: 0 };
         const outcome = await reader(file);
         readingCache.set(file.id, outcome.reading);
+        // Kept straight away, so a run that is cut off does not pay for this file again.
+        session.readings.set(file.id, outcome.reading);
+        sessions.save(session);
         return outcome;
       };
       planner = modelPlanner(metered(chat!, modelInfo(config.live!.model), budgets), {
@@ -131,64 +108,34 @@ export function createApp(config: Config) {
     });
   }
 
-  async function newSession(): Promise<Session> {
-    const world = baseWorld();
-    for (const d of [...DEMOS].reverse()) {
-      world.mails.unshift({ ...structuredClone(d.case.mail), date: d.time });
-    }
-    const readings = new Map<string, Reading>();
-    for (const file of world.mails.flatMap((m) => m.attachments)) {
-      readings.set(file.id, sampleReading(file.id));
-    }
-    const effects: Effect[] = [];
-    const context = (sourceMailId: string) => ({
-      world,
-      source: world.mails.find((m) => m.id === sourceMailId)!,
-      readings,
-    });
-    const gate = new Gate({
-      executor: config.composio ? composioExecutor(config.composio) : sandboxExecutor(world, effects),
-      proposalTtlMs: SESSION_TTL_MS,
-      evaluate: (action, sourceMailId) => ({
-        findings: check(action, context(sourceMailId)),
-        provenance: provenance(action, context(sourceMailId)),
-      }),
-    });
-    const session: Session = {
-      world,
-      gate,
-      readings,
-      effects,
-      notes: new Map(),
-      runs: new Map(),
-      visitorMails: 0,
-      busy: false,
-      seen: Date.now(),
-    };
-    for (const d of DEMOS) await run(session, world.mails.find((m) => m.id === d.case.mail.id)!, "scripted");
-    return session;
-  }
-
   async function session(c: Context): Promise<Session> {
-    const now = Date.now();
-    const id = getCookie(c, "cs");
-    const hit = id ? sessions.get(id) : undefined;
-    if (hit && now - hit.seen < SESSION_TTL_MS) {
-      hit.seen = now;
-      return hit;
-    }
-    for (const [key, s] of sessions) if (now - s.seen >= SESSION_TTL_MS) sessions.delete(key);
-    while (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value!);
-    const fresh = await newSession();
-    const key = randomBytes(24).toString("base64url");
-    sessions.set(key, fresh);
-    setCookie(c, "cs", key, {
+    const old = getCookie(c, "cs");
+    const hit = sessions.get(old);
+    if (hit) return hit;
+    const { cookie, session: fresh } = await sessions.create(old, async (s) => {
+      for (const d of DEMOS) await run(s, s.world.mails.find((m) => m.id === d.case.mail.id)!, "scripted");
+    });
+    setCookie(c, "cs", cookie, {
       httpOnly: true,
       sameSite: "Strict",
       secure: config.cookieSecure ?? false,
       path: "/",
     });
     return fresh;
+  }
+
+  /** Note on disk that a run has started, so a stop halfway shows up after a restart. */
+  async function tracked<T>(s: Session, mail: Mail, how: How, work: () => Promise<T>): Promise<T> {
+    s.working = mail.id;
+    s.unfinished.set(mail.id, how);
+    sessions.save(s);
+    try {
+      return await work();
+    } finally {
+      delete s.working;
+      s.unfinished.delete(mail.id);
+      sessions.save(s);
+    }
   }
 
   function visitorKey(c: Context): string {
@@ -215,6 +162,8 @@ export function createApp(config: Config) {
       waiting: count("pending"),
       blocked: count("blocked"),
       signed: count("executed"),
+      unsure: count("unconfirmed"),
+      interrupted: s.unfinished.has(mail.id) && s.working !== mail.id,
     };
   };
 
@@ -230,7 +179,9 @@ export function createApp(config: Config) {
       sandbox: !config.composio,
       mails: shown.map((m) => summaryOf(s, m)),
       effects: s.effects,
-      canCompose: s.visitorMails < MAX_VISITOR_MAILS,
+      canCompose: s.composed.length < MAX_VISITOR_MAILS,
+      saved: s.saved,
+      notice: s.notice ?? null,
     };
   }
 
@@ -254,6 +205,9 @@ export function createApp(config: Config) {
         .map((p) => ({ ...p, files: filesOf(s, p), subjects: subjectsOf(s, p) })),
       notes: s.notes.get(mailId) ?? [],
       run: s.runs.get(mailId) ?? null,
+      unfinished: s.unfinished.has(mailId)
+        ? { how: s.unfinished.get(mailId)!, going: s.working === mailId }
+        : null,
       point: DEMOS.find((d) => d.case.mail.id === mailId)?.case.point ?? null,
     };
   }
@@ -314,7 +268,8 @@ export function createApp(config: Config) {
 
   app.onError((error, c) => {
     if (error instanceof GateError) {
-      return c.json({ error: error.message, code: error.code }, error.code === "unknown" ? 404 : 409);
+      const status = error.code === "unknown" ? 404 : error.code === "not_saved" ? 503 : 409;
+      return c.json({ error: error.message, code: error.code }, status);
     }
     console.error(error instanceof Error ? error.message : error);
     return c.json({ error: "Something went wrong on our side. Nothing ran." }, 500);
@@ -339,13 +294,19 @@ export function createApp(config: Config) {
     const s = await session(c);
     const signed = signShape.safeParse(await c.req.json().catch(() => null));
     if (!signed.success) return c.json({ error: "The signature was incomplete." }, 400);
-    const approval = s.gate.approve(c.req.param("id"), signed.data);
-    return c.json({ proposal: await s.gate.release(approval.token) });
+    try {
+      const approval = s.gate.approve(c.req.param("id"), signed.data);
+      return c.json({ proposal: await s.gate.release(approval.token) });
+    } finally {
+      sessions.save(s);
+    }
   });
 
   app.post("/api/proposals/:id/reject", async (c) => {
     const s = await session(c);
-    return c.json({ proposal: s.gate.reject(c.req.param("id")) });
+    const proposal = s.gate.reject(c.req.param("id"));
+    sessions.save(s);
+    return c.json({ proposal });
   });
 
   app.post("/api/proposals/:id/edit", async (c) => {
@@ -354,12 +315,15 @@ export function createApp(config: Config) {
     const body: unknown = await c.req.json().catch(() => null);
     const parsed = parseAction(old.draft.action.type, body, s.world);
     if (!parsed.ok) return c.json({ error: `Check this field: ${parsed.error}.` }, 400);
-    return c.json({ proposal: s.gate.edit(old.id, parsed.action) });
+    const proposal = s.gate.edit(old.id, parsed.action);
+    sessions.save(s);
+    return c.json({ proposal });
   });
 
   async function liveRun(c: Context, s: Session, mail: Mail) {
     const admitted = limits.admit(visitorKey(c));
     if (!admitted.ok) return admitted.reason;
+    const settle = limits.hold(config.policy.runCapUsd);
     try {
       await run(s, mail, "live");
       return null;
@@ -369,7 +333,7 @@ export function createApp(config: Config) {
         ? "This would pass the spending limit, so it was not run."
         : "The model did not answer. Nothing was proposed.";
     } finally {
-      limits.save();
+      settle();
     }
   }
 
@@ -379,57 +343,33 @@ export function createApp(config: Config) {
     if (!mail) return c.json({ error: "No such message." }, 404);
     const wantsLive = c.req.query("live") === "1";
     if (wantsLive && !chat) return c.json({ error: "No model is configured on this server." }, 400);
-    if (s.busy) return c.json({ error: "Still working on the last one." }, 429);
-    s.busy = true;
-    try {
-      if (wantsLive) {
-        const problem = await liveRun(c, s, mail);
-        if (problem) return c.json({ error: problem }, 429);
-      } else {
-        await run(s, mail, "scripted");
-      }
-      return c.json(detail(s, mail.id));
-    } finally {
-      s.busy = false;
-    }
+    if (s.working) return c.json({ error: "Still working on the last one." }, 429);
+    const problem = await tracked(s, mail, wantsLive ? "live" : "scripted", async () =>
+      wantsLive ? liveRun(c, s, mail) : run(s, mail, "scripted"),
+    );
+    return problem ? c.json({ error: problem }, 429) : c.json(detail(s, mail.id));
   });
 
   app.post("/api/compose", async (c) => {
     const s = await session(c);
     const input = composeShape.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return c.json({ error: input.error.issues[0]?.message ?? "Check the fields." }, 400);
-    if (s.visitorMails >= MAX_VISITOR_MAILS) {
+    if (s.composed.length >= MAX_VISITOR_MAILS) {
       return c.json({ error: "Five messages is the limit. Reset the inbox to start again." }, 429);
     }
-    if (s.busy) return c.json({ error: "Still working on the last one." }, 429);
-    s.busy = true;
-    try {
-      const id = `m_visitor_${++s.visitorMails}`;
-      const mail: Mail = {
-        id,
-        threadId: id,
-        from: { name: input.data.name, email: input.data.email },
-        to: [s.world.owner.email],
-        cc: [],
-        date: `${s.world.now.slice(0, 11)}09:0${s.visitorMails}`,
-        subject: input.data.subject,
-        body: input.data.body,
-        attachments: [],
-        unread: true,
-      };
-      s.world.mails.unshift(mail);
+    if (s.working) return c.json({ error: "Still working on the last one." }, 429);
+    const mail = addComposed(s.world, s.composed, input.data);
+    const notice = await tracked(s, mail, chat ? "live" : "scripted", async () => {
       // With a key the model reads it; if a limit stops that, the script does.
       const problem = chat ? await liveRun(c, s, mail) : null;
       if (!chat || problem) await run(s, mail, "scripted");
-      return c.json({ id, notice: problem });
-    } finally {
-      s.busy = false;
-    }
+      return problem;
+    });
+    return c.json({ id: mail.id, notice });
   });
 
   app.post("/api/reset", async (c) => {
-    const id = getCookie(c, "cs");
-    if (id) sessions.delete(id);
+    sessions.remove(getCookie(c, "cs"));
     // The same path as a first visit, so the session cap applies here too.
     return c.json(state(await session(c)));
   });

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { modelInfo } from "../agent/models";
 import { assertNebiusUrl, DEFAULT_BASE_URL } from "../agent/nebius";
 import { type Config, createApp } from "./app";
@@ -13,6 +13,7 @@ const number = (value: string | undefined, fallback: number) => {
   return value !== undefined && value !== "" && Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 };
 
+const dataDir = resolve(env.COUNTERSIGN_DATA_DIR || fileURLToPath(new URL("../../data", import.meta.url)));
 const host = env.HOST || "0.0.0.0";
 const port = number(env.PORT, 8787);
 
@@ -23,7 +24,8 @@ const config: Config = {
     perHour: number(env.COUNTERSIGN_RUNS_PER_VISITOR_HOUR, 5),
     perDay: number(env.COUNTERSIGN_RUNS_PER_VISITOR_DAY, 15),
   },
-  ledgerFile: fileURLToPath(new URL("../../data/spend.json", import.meta.url)),
+  ledgerFile: join(dataDir, "spend.json"),
+  dataDir,
   trustProxy: env.TRUST_PROXY === "1",
   cookieSecure: env.COOKIE_SECURE === "1",
 };
@@ -51,6 +53,9 @@ if (!existsSync(`${dist}/index.html`)) {
   console.warn("No built page found. Run `pnpm build` first.");
 }
 app.use("*", serveStatic({ root: dist }));
+
+// Every change is already on disk, so stopping at once is safe. A container needs this to stop at all.
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => process.exit(0));
 
 serve({ fetch: app.fetch, port, hostname: host }, (info) => {
   const mode = config.live ? `live, ${config.live.model}` : "scripted sample agent, no key";

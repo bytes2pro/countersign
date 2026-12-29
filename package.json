@@ -10,9 +10,9 @@
   },
   "packageManager": "pnpm@10.18.2",
   "scripts": {
-    "dev": "vite build && tsx src/server/main.ts",
+    "dev": "vite build && node --import tsx src/server/main.ts",
     "build": "vite build",
-    "start": "tsx src/server/main.ts",
+    "start": "node --import tsx src/server/main.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "bench": "tsx src/bench/run.ts",

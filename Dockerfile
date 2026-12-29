@@ -17,7 +17,8 @@ COPY src ./src
 COPY assets ./assets
 COPY results ./results
 COPY tsconfig.json ./
+# Sessions are kept here. Mount a volume on it to keep them across containers.
 RUN mkdir data && chown node:node data
 USER node
 EXPOSE 8787
-CMD ["node_modules/.bin/tsx", "src/server/main.ts"]
+CMD ["node", "--import", "tsx", "src/server/main.ts"]
