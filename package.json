@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18"
   },
   "packageManager": "pnpm@10.18.2",
   "scripts": {
@@ -22,8 +22,11 @@
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "^6.0.2",
+    "@future-agi/omega-core": "1.17.0",
     "@hono/node-server": "^2.2.0",
     "@napi-rs/canvas": "^1.2.1",
+    "@opentelemetry/api": "~1.9.0",
+    "@traceai/fi-core": "1.4.2",
     "hono": "^5.0.6",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
@@ -32,6 +35,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@opentelemetry/sdk-trace-base": "^2.0.1",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
@@ -40,5 +44,10 @@
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vitest": "^5.1.2"
+  },
+  "pnpm": {
+    "overrides": {
+      "@opentelemetry/api": "~1.9.0"
+    }
   }
 }

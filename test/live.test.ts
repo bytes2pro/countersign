@@ -66,6 +66,16 @@ describe("a live run", () => {
     expect(run.summary!.costUsd).toBeCloseTo(budget.spent, 9);
   });
 
+  it("gives the same result when Omega runs the loop", async () => {
+    const run = async (planner: "direct" | "omega") =>
+      liveRun(some, { ...options(new Budget(1), fakeFactory([])), planner });
+    const [direct, omega] = [await run("direct"), await run("omega")];
+    expect(omega.id).toBe(`${direct.id}:omega`);
+    const strip = (r: typeof direct) => r.results!.map(({ latencyMs: _, ...rest }) => rest);
+    expect(strip(omega)).toEqual(strip(direct));
+    expect(omega.summary!.costUsd).toBeCloseTo(direct.summary!.costUsd, 9);
+  });
+
   it("stops before it would pass the cap", async () => {
     const seen: { url: string; auth: string; body: Body }[] = [];
     const budget = new Budget(0.000001);

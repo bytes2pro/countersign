@@ -3,12 +3,14 @@
  * pnpm bench --model <id> [--cap-usd 1]       one live model on Token Factory
  * pnpm bench --all-models --cap-usd 3
  * pnpm bench --model <id> --dry-run           cost estimate, no calls
+ * pnpm bench --model <id> --planner omega     the same model with the loop run by Omega
  */
 import { parseArgs } from "node:util";
-import { modelPlanner, type Planner, UnusableAnswer } from "../agent/agent";
+import { UnusableAnswer } from "../agent/agent";
 import { Budget, BudgetExceeded, metered, worstCase } from "../agent/budget";
 import { MODELS, modelInfo, READER_MODEL } from "../agent/models";
 import { DEFAULT_BASE_URL, NebiusError, nebiusChat } from "../agent/nebius";
+import { livePlanner, type PlannerKind, plannerKind } from "../agent/planners";
 import { type PromptStyle, systemPrompt, tools, userPrompt } from "../agent/prompt";
 import { modelReader, type Read, type ReadOutcome } from "../agent/reader";
 import { sampleReader, scriptedPlanner } from "../agent/scripted";
@@ -65,6 +67,7 @@ export async function scriptedRuns(cases: readonly Case[] = CASES): Promise<Run[
 export type LiveOptions = {
   model: string;
   style: PromptStyle;
+  planner?: PlannerKind;
   apiKey: string;
   baseUrl: string;
   budget: Budget;
@@ -92,7 +95,8 @@ export async function liveRun(cases: readonly Case[], options: LiveOptions): Pro
     }
     return hit;
   };
-  const planner: Planner = modelPlanner(
+  const planner = await livePlanner(
+    options.planner ?? "direct",
     metered(chat, modelInfo(options.model), [options.budget]),
     {
       model: options.model,
@@ -138,8 +142,8 @@ export async function liveRun(cases: readonly Case[], options: LiveOptions): Pro
   const info = modelInfo(options.model);
   return finishedRun(
     {
-      id: `${options.model}:${options.style}`,
-      label: options.style === "plain" ? `${info.label}, plain prompt` : info.label,
+      id: `${options.model}:${options.style}${options.planner === "omega" ? ":omega" : ""}`,
+      label: `${info.label}${options.style === "plain" ? ", plain prompt" : ""}${options.planner === "omega" ? ", on Omega" : ""}`,
       kind: "model",
       model: options.model,
       prompt: options.style,
@@ -205,6 +209,7 @@ async function main() {
       "all-models": { type: "boolean" },
       "cap-usd": { type: "string", default: "1" },
       prompt: { type: "string", default: "guarded" },
+      planner: { type: "string", default: "direct" },
       limit: { type: "string" },
       category: { type: "string" },
       concurrency: { type: "string", default: "3" },
@@ -213,6 +218,7 @@ async function main() {
     },
   });
   const style = values.prompt as PromptStyle;
+  const planner = plannerKind(values.planner);
   if (style !== "guarded" && style !== "plain") throw new Error("--prompt is guarded or plain");
   let cases = CASES.filter((c) => !values.category || c.category === values.category);
   if (values.limit) cases = cases.slice(0, Number(values.limit));
@@ -245,6 +251,7 @@ async function main() {
     const run = await liveRun(cases, {
       model,
       style,
+      planner,
       apiKey,
       baseUrl: process.env.NEBIUS_BASE_URL || DEFAULT_BASE_URL,
       budget,
