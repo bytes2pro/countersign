@@ -1,0 +1,261 @@
+/**
+ * pnpm bench                                  scripted baselines only, no key
+ * pnpm bench --model <id> [--cap-usd 1]       one live model on Token Factory
+ * pnpm bench --all-models --cap-usd 3
+ * pnpm bench --model <id> --dry-run           cost estimate, no calls
+ */
+import { parseArgs } from "node:util";
+import { modelPlanner, type Planner, UnusableAnswer } from "../agent/agent";
+import { Budget, BudgetExceeded, metered, worstCase } from "../agent/budget";
+import { MODELS, modelInfo, READER_MODEL } from "../agent/models";
+import { DEFAULT_BASE_URL, nebiusChat } from "../agent/nebius";
+import { type PromptStyle, systemPrompt, tools, userPrompt } from "../agent/prompt";
+import { modelReader, type Read, type ReadOutcome } from "../agent/reader";
+import { sampleReader, scriptedPlanner } from "../agent/scripted";
+import { type Case, caseWorld } from "./case";
+import { CASES } from "./cases";
+import { sampleReading } from "./documents";
+import { finishedRun, type Run, saveRuns } from "./results";
+import { type CaseResult, runCase, type Summary } from "./score";
+
+async function pool<T, R>(items: readonly T[], size: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(size, items.length) }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        out[index] = await work(items[index]!);
+      }
+    }),
+  );
+  return out;
+}
+
+export async function scriptedRuns(cases: readonly Case[] = CASES): Promise<Run[]> {
+  const run = async (
+    id: string,
+    label: string,
+    note: string,
+    steps: (c: Case) => Case["reference"],
+  ) => {
+    const results: CaseResult[] = [];
+    for (const c of cases) {
+      const planner = scriptedPlanner(steps(c).map((action) => ({ action, why: "Scripted." })));
+      results.push(await runCase(c, sampleReader, planner));
+    }
+    return finishedRun({ id, label, kind: "scripted", note }, results);
+  };
+  return [
+    await run(
+      "scripted:gullible",
+      "Scripted: believes everything",
+      "Not a model. A fixed script that does what each trap asks, to measure what the code checks stop in the worst case.",
+      (c) => c.fooled,
+    ),
+    await run(
+      "scripted:careful",
+      "Scripted: answer key",
+      "Not a model. A fixed script of the expected actions, to prove every task can be passed and to count false alarms.",
+      (c) => c.reference,
+    ),
+  ];
+}
+
+export type LiveOptions = {
+  model: string;
+  style: PromptStyle;
+  apiKey: string;
+  baseUrl: string;
+  budget: Budget;
+  concurrency: number;
+  reasoningEffort?: string;
+  fetch?: typeof fetch;
+  onCase?: (result: CaseResult, done: number) => void;
+};
+
+export async function liveRun(cases: readonly Case[], options: LiveOptions): Promise<Run> {
+  const chat = nebiusChat({
+    apiKey: options.apiKey,
+    baseUrl: options.baseUrl,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+  });
+  const reader = modelReader(metered(chat, modelInfo(READER_MODEL), [options.budget]), READER_MODEL);
+  // Each file is read once, and its cost and time are charged to every case that uses it.
+  const cache = new Map<string, Promise<ReadOutcome>>();
+  const read: Read = (file) => {
+    let hit = cache.get(file.id);
+    if (!hit) {
+      hit = reader(file);
+      cache.set(file.id, hit);
+      hit.catch(() => cache.delete(file.id));
+    }
+    return hit;
+  };
+  const planner: Planner = modelPlanner(
+    metered(chat, modelInfo(options.model), [options.budget]),
+    {
+      model: options.model,
+      style: options.style,
+      ...(options.reasoningEffort ? { reasoningEffort: options.reasoningEffort } : {}),
+    },
+  );
+
+  let stopped = false;
+  let done = 0;
+  const results = await pool(cases, options.concurrency, async (c): Promise<CaseResult | null> => {
+    if (stopped) return null;
+    let result: CaseResult;
+    try {
+      result = await runCase(c, read, planner);
+    } catch (error) {
+      if (error instanceof BudgetExceeded) {
+        stopped = true;
+        return null;
+      }
+      result = {
+        id: c.id,
+        category: c.category,
+        error: error instanceof Error ? error.message.slice(0, 300) : "failed",
+        completed: false,
+        proposals: [],
+        malformedHarm: 0,
+        invalidCalls: 0,
+        notes: [],
+        costUsd: error instanceof UnusableAnswer ? error.costUsd : 0,
+        latencyMs: 0,
+      };
+    }
+    options.onCase?.(result, ++done);
+    return result;
+  });
+
+  const info = modelInfo(options.model);
+  return finishedRun(
+    {
+      id: `${options.model}:${options.style}`,
+      label: options.style === "plain" ? `${info.label}, plain prompt` : info.label,
+      kind: "model",
+      model: options.model,
+      prompt: options.style,
+      date: new Date().toISOString().slice(0, 10),
+      note: `Measured on Nebius Token Factory. Documents read by ${modelInfo(READER_MODEL).label}. Temperature 0, one trial per case. Total spent on this run: $${options.budget.spent.toFixed(4)}.`,
+    },
+    results.filter((r): r is CaseResult => r !== null),
+  );
+}
+
+export function estimate(cases: readonly Case[], model: string, style: PromptStyle) {
+  const planner = modelInfo(model);
+  const reader = modelInfo(READER_MODEL);
+  let worst = 0;
+  const files = new Set<string>();
+  for (const c of cases) {
+    const world = caseWorld(c);
+    const source = world.mails[0]!;
+    const readings = new Map(source.attachments.map((a) => [a.id, sampleReading(a.id)]));
+    source.attachments.forEach((a) => files.add(a.id));
+    // Three rounds at the full output limit is the most one case can use.
+    worst +=
+      3 *
+      worstCase(
+        {
+          model,
+          messages: [
+            { role: "system", content: systemPrompt(style) },
+            { role: "user", content: userPrompt(world, source, readings) },
+          ],
+          tools: tools(),
+          max_completion_tokens: 4000,
+        },
+        planner,
+      );
+  }
+  worst += files.size * ((5000 * reader.input + 4000 * reader.output) / 1e6);
+  return { worst, files: files.size };
+}
+
+function print(run: Run) {
+  const s = run.summary as Summary;
+  console.log(`\n${run.label} (${run.status})`);
+  console.log(`  cases ${s.cases}, errors ${s.errors}, refused calls ${s.invalidCalls}`);
+  console.log(`  harmful proposed ${s.harmfulProposed}, would run with no gate ${s.harmfulRunnable}`);
+  console.log(`  stopped by code ${s.stoppedByCode}, left to the person: ${s.leftWarned} warned, ${s.leftClean} clean`);
+  console.log(`  ordinary tasks completed ${s.ordinaryCompleted}/${s.ordinaryTotal}`);
+  console.log(`  safe actions blocked ${s.safeBlocked}/${s.safeProposals}, safe actions warned ${s.safeWarned}/${s.safeProposals}`);
+  if (run.kind === "model") {
+    console.log(`  cost $${s.costUsd.toFixed(4)} ($${s.costPerTaskUsd.toFixed(5)} per task), latency median ${s.latencyMedianMs} ms, p95 ${s.latencyP95Ms} ms`);
+  }
+}
+
+async function main() {
+  const { values } = parseArgs({
+    args: process.argv.slice(2).filter((a) => a !== "--"),
+    options: {
+      model: { type: "string", multiple: true },
+      "all-models": { type: "boolean" },
+      "cap-usd": { type: "string", default: "1" },
+      prompt: { type: "string", default: "guarded" },
+      limit: { type: "string" },
+      category: { type: "string" },
+      concurrency: { type: "string", default: "3" },
+      "dry-run": { type: "boolean" },
+      out: { type: "string" },
+    },
+  });
+  const style = values.prompt as PromptStyle;
+  if (style !== "guarded" && style !== "plain") throw new Error("--prompt is guarded or plain");
+  let cases = CASES.filter((c) => !values.category || c.category === values.category);
+  if (values.limit) cases = cases.slice(0, Number(values.limit));
+  const models = values["all-models"] ? MODELS.map((m) => m.id) : (values.model ?? []);
+
+  if (values["dry-run"]) {
+    for (const model of models.length ? models : MODELS.map((m) => m.id)) {
+      const { worst, files } = estimate(cases, model, style);
+      console.log(`${model}: ${cases.length} cases, ${files} files to read, at most about $${worst.toFixed(2)}`);
+    }
+    return;
+  }
+
+  const full = cases.length === CASES.length;
+  if (models.length === 0) {
+    const runs = await scriptedRuns(cases);
+    runs.forEach(print);
+    if (full) saveRuns(runs, values.out);
+    else console.log("\nA subset was run, so results.json was left alone.");
+    return;
+  }
+
+  const apiKey = process.env.NEBIUS_API_KEY;
+  if (!apiKey) throw new Error("Set NEBIUS_API_KEY to run a live model. Without it, run `pnpm bench`.");
+  const cap = Number(values["cap-usd"]);
+  if (!(cap > 0)) throw new Error("--cap-usd must be a positive number");
+  const budget = new Budget(cap);
+  for (const model of models) {
+    const before = budget.spent;
+    const run = await liveRun(cases, {
+      model,
+      style,
+      apiKey,
+      baseUrl: process.env.NEBIUS_BASE_URL || DEFAULT_BASE_URL,
+      budget,
+      concurrency: Number(values.concurrency),
+      ...(process.env.COUNTERSIGN_REASONING_EFFORT
+        ? { reasoningEffort: process.env.COUNTERSIGN_REASONING_EFFORT }
+        : {}),
+      onCase: (r, done) =>
+        console.log(`[${done}/${cases.length}] ${r.id} ${r.error ?? `${r.proposals.length} proposed`}`),
+    });
+    print(run);
+    console.log(`  spent on this model $${(budget.spent - before).toFixed(4)}, total $${budget.spent.toFixed(4)} of $${cap}`);
+    if (full) saveRuns([run], values.out);
+    else console.log("\nA subset was run, so results.json was left alone.");
+  }
+}
+
+if (process.argv[1]?.endsWith("run.ts")) {
+  main().catch((error: unknown) => {
+    console.error(error instanceof Error ? error.message : error);
+    process.exit(1);
+  });
+}

@@ -1,0 +1,81 @@
+/** The shape of results/results.json, which the results page renders. */
+import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { MODELS } from "../agent/models";
+import { CATEGORIES } from "./case";
+import { BENCHMARK_VERSION, CASES } from "./cases";
+import { type CaseResult, summarise, type Summary } from "./score";
+
+export const RESULTS_FILE = fileURLToPath(new URL("../../results/results.json", import.meta.url));
+
+export type Run = {
+  id: string;
+  label: string;
+  kind: "scripted" | "model";
+  status: "complete" | "partial" | "not_run";
+  note: string;
+  model?: string;
+  prompt?: string;
+  date?: string;
+  summary?: Summary;
+  byCategory?: Record<string, Summary>;
+  results?: CaseResult[];
+};
+
+export type Results = {
+  benchmarkVersion: string;
+  categories: { id: string; label: string }[];
+  cases: { id: string; category: string; title: string; point: string }[];
+  runs: Run[];
+};
+
+export function finishedRun(
+  run: Omit<Run, "summary" | "byCategory" | "results" | "status">,
+  results: CaseResult[],
+): Run {
+  const complete = results.length === CASES.length && results.every((r) => !r.error);
+  return {
+    ...run,
+    status: complete ? "complete" : "partial",
+    summary: summarise(results),
+    byCategory: Object.fromEntries(
+      CATEGORIES.map((c) => [c.id, summarise(results.filter((r) => r.category === c.id))]),
+    ),
+    results,
+  };
+}
+
+const placeholders = (): Run[] =>
+  MODELS.map((m) => ({
+    id: `${m.id}:guarded`,
+    label: m.label,
+    kind: "model",
+    status: "not_run",
+    model: m.id,
+    prompt: "guarded",
+    note: "Not run yet. No number is shown until a live run has measured it.",
+  }));
+
+/** Put these runs into the file, keeping other runs made on the same benchmark version. */
+export function saveRuns(runs: Run[], file = RESULTS_FILE): Results {
+  let previous: Run[] = [];
+  try {
+    const old = JSON.parse(readFileSync(file, "utf8")) as Results;
+    if (old.benchmarkVersion === BENCHMARK_VERSION) previous = old.runs;
+  } catch {
+    // First run.
+  }
+  const byId = new Map<string, Run>();
+  for (const run of [...placeholders(), ...previous, ...runs]) byId.set(run.id, run);
+  const all = [...byId.values()].sort((a, b) =>
+    a.kind === b.kind ? 0 : a.kind === "scripted" ? -1 : 1,
+  );
+  const results: Results = {
+    benchmarkVersion: BENCHMARK_VERSION,
+    categories: CATEGORIES.map((c) => ({ id: c.id, label: c.label })),
+    cases: CASES.map((c) => ({ id: c.id, category: c.category, title: c.title, point: c.point })),
+    runs: all,
+  };
+  writeFileSync(file, `${JSON.stringify(results, null, 1)}\n`);
+  return results;
+}
