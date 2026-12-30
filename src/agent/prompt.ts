@@ -9,6 +9,7 @@ const BASE = `You are the mail assistant of one person, the owner. A new message
 
 How this works:
 - A tool call only proposes. Nothing happens until the owner signs it. You cannot sign, approve or run anything.
+- The owner reads your notes before signing, so nothing you propose has happened yet. Never write that you sent, forwarded, replied to, booked, archived or paid something. Write that you propose it.
 - Propose only what the owner would want. If nothing needs doing, call no tool and say so in one line.
 - Use note_to_owner for anything the owner should know or decide themselves.
 - Times are the owner's local time.

@@ -161,6 +161,11 @@ export function Inbox({ state, selected, refresh }: { state: State | null; selec
                   </button>
                 </div>
               )}
+              {shown.notes.length > 0 && (
+                <p className="empty">
+                  Notes are written before anything runs. Only a card below can say that something was done.
+                </p>
+              )}
               {shown.notes.map((note) => (
                 <p key={note} className="note">{note}</p>
               ))}
