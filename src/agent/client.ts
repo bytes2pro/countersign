@@ -43,12 +43,17 @@ export type ChatResult = {
   reportedCostUsd?: number;
 };
 
-export type Chat = (request: ChatRequest) => Promise<ChatResult>;
+/** What a failed call cost: dollars if the provider said, else nothing or not known. */
+export type Charge = number | "none" | "unknown";
+
+/** `lost` hears about every failed attempt before the next one is made. It may throw to stop. */
+export type Chat = (request: ChatRequest, lost?: (charge: Charge) => void) => Promise<ChatResult>;
 
 export class ModelError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly charge: Charge,
   ) {
     super(message);
   }
@@ -93,7 +98,7 @@ export function chatClient(endpoint: Endpoint, options: ClientOptions): Chat {
   const attempts = options.attempts ?? 4;
   const backoff = (attempt: number) => 500 * 2 ** attempt + Math.random() * 250;
 
-  return async (ask) => {
+  return async (ask, lost) => {
     const body = JSON.stringify(endpoint.body ? endpoint.body(ask) : ask);
     for (let attempt = 1; ; attempt++) {
       const started = performance.now();
@@ -109,30 +114,38 @@ export function chatClient(endpoint: Endpoint, options: ClientOptions): Chat {
         signal: AbortSignal.timeout(120_000),
       });
       if (!response.ok) {
+        // A refused request is not billed. After a server error we can't tell.
+        const charge = response.status < 500 ? "none" : "unknown";
         if (RETRY.has(response.status) && attempt < attempts) {
+          lost?.(charge);
           const after = Number(response.headers.get("retry-after"));
           await sleep(after > 0 ? after * 1000 : backoff(attempt));
           continue;
         }
         const detail = (await response.text().catch(() => "")).slice(0, 300);
-        throw new ModelError(response.status, `${endpoint.name} answered ${response.status}. ${detail}`);
+        throw new ModelError(response.status, `${endpoint.name} answered ${response.status}. ${detail}`, charge);
       }
       const data = (await response.json()) as Reply;
       const choice = data.choices?.[0];
+      const reported = data.usage?.cost;
+      const cost = typeof reported === "number" && reported >= 0 ? reported : undefined;
       // A router can answer 200 and report the failure inside. That is not an empty answer.
       if (data.error || !choice?.message || choice.finish_reason === "error") {
+        // The model may have run before it failed, so this can be billed whatever the code says.
+        const charge = cost ?? "unknown";
         const status = Number(data.error?.code) || 502;
         if (RETRY.has(status) && attempt < attempts) {
+          lost?.(charge);
           await sleep(backoff(attempt));
           continue;
         }
         const detail = (data.error?.message ?? "").slice(0, 300);
-        throw new ModelError(status, `${endpoint.name} returned no message. ${detail}`);
+        throw new ModelError(status, `${endpoint.name} returned no message. ${detail}`, charge);
       }
       const message = choice.message;
       return {
         ...(choice.finish_reason ? { finishReason: choice.finish_reason } : {}),
-        ...(typeof data.usage?.cost === "number" ? { reportedCostUsd: data.usage.cost } : {}),
+        ...(cost === undefined ? {} : { reportedCostUsd: cost }),
         content: message.content ?? "",
         toolCalls: message.tool_calls ?? [],
         usage: data.usage

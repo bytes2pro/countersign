@@ -1,6 +1,6 @@
 /** The second provider, faked. Which one is picked, where it may call and what it may cost. */
 import { describe, expect, it } from "vitest";
-import { Budget, metered } from "../src/agent/budget";
+import { Budget, BudgetExceeded, metered, worstCase } from "../src/agent/budget";
 import type { ChatRequest } from "../src/agent/client";
 import { modelInfo } from "../src/agent/models";
 import { assertOpenRouterUrl, openRouterChat } from "../src/agent/openrouter";
@@ -74,6 +74,46 @@ describe("a request to OpenRouter", () => {
   ])("treats a failure sent with status 200 as a failure", async (body) => {
     const chat = openRouterChat({ apiKey: "k", fetch: replies(body), sleep: async () => {} });
     await expect(chat(ask)).rejects.toThrow(/returned no message/);
+  });
+
+  describe("failed attempts count towards the cap", () => {
+    const failed = (code: number, cost?: number) =>
+      new Response(JSON.stringify({ error: { code, message: "no" }, ...(cost === undefined ? {} : { usage: { cost } }) }));
+    const good = () => new Response(JSON.stringify({ choices: [{ message: { content: "ok" } }], usage: { cost: 0.001 } }));
+    const estimate = worstCase(ask, modelInfo(MODEL));
+
+    async function spend(responses: (() => Response)[], cap = 1) {
+      let calls = 0;
+      const chat = openRouterChat({ apiKey: "k", sleep: async () => {}, fetch: (async () => responses[calls++]!()) as typeof fetch });
+      const budget = new Budget(cap);
+      const outcome = await metered(chat, modelInfo(MODEL), [budget])(ask).catch((error: unknown) => error);
+      return { outcome, spent: budget.spent, calls };
+    }
+
+    it("adds a billed failure to the answer that follows it", async () => {
+      const { outcome, spent } = await spend([() => failed(502, 0.002), good]);
+      expect(spent).toBeCloseTo(0.003, 10);
+      expect((outcome as { costUsd: number }).costUsd).toBeCloseTo(0.003, 10);
+    });
+
+    it("charges a failure inside a 200 even when its code looks like a refusal", async () => {
+      expect((await spend([() => failed(400, 0.002)])).spent).toBeCloseTo(0.002, 10);
+      expect((await spend([() => failed(400)])).spent).toBeCloseTo(estimate, 10);
+    });
+
+    it("charges the estimate for every server error, and nothing for a refusal", async () => {
+      const busy = () => new Response("", { status: 503 });
+      expect((await spend([busy, busy, busy, busy])).spent).toBeCloseTo(estimate * 4, 10);
+      expect((await spend([() => new Response("", { status: 429 }), good])).spent).toBeCloseTo(0.001, 10);
+    });
+
+    it("stops trying again once the cap has no room", async () => {
+      const cap = estimate * 1.5;
+      const { outcome, spent, calls } = await spend([() => failed(502), good], cap);
+      expect(outcome).toBeInstanceOf(BudgetExceeded);
+      expect(calls).toBe(1);
+      expect(spent).toBeCloseTo(estimate, 10);
+    });
   });
 
   it.each(["direct", "omega"] as const)("runs the benchmark path with the %s planner", async (planner) => {

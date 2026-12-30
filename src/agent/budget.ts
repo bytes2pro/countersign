@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { writeAtomic } from "../core/files";
 import type { ModelInfo } from "./models";
-import { type Chat, type ChatRequest, ModelError, type Usage } from "./client";
+import { type Charge, type Chat, type ChatRequest, ModelError, type Usage } from "./client";
 
 export class BudgetExceeded extends Error {}
 
@@ -51,27 +51,43 @@ export class Budget {
   }
 }
 
-/** Wrap a client so that every call is priced and held under every budget given. */
+/** Wrap a client so that every attempt is priced and held under every budget given. */
 export function metered(chat: Chat, price: ModelInfo, budgets: Budget[]) {
   return async (request: ChatRequest) => {
     const estimate = worstCase(request, price);
-    const settles: ((actual?: number) => number)[] = [];
+    let settles: ((actual?: number) => number)[] = [];
+    const settle = (usd: number) => {
+      const open = settles;
+      settles = [];
+      for (const close of open) close(usd);
+    };
+    const reserve = () => {
+      try {
+        for (const budget of budgets) settles.push(budget.reserve(estimate));
+      } catch (error) {
+        settle(0);
+        throw error;
+      }
+    };
+    const dollars = (charge: Charge) =>
+      charge === "none" ? 0 : charge === "unknown" ? estimate : charge;
+
+    let lostUsd = 0;
+    reserve();
     try {
-      for (const budget of budgets) settles.push(budget.reserve(estimate));
-    } catch (error) {
-      for (const settle of settles) settle(0);
-      throw error;
-    }
-    try {
-      const result = await chat(request);
+      const result = await chat(request, (charge) => {
+        const usd = dollars(charge);
+        lostUsd += usd;
+        settle(usd);
+        // The next attempt needs its own room under the cap.
+        reserve();
+      });
       // The provider's own figure if it gives one. With no usage either, the estimate.
       const cost = result.reportedCostUsd ?? (result.usage ? costOf(result.usage, price) : estimate);
-      for (const settle of settles) settle(cost);
-      return { ...result, costUsd: cost };
+      settle(cost);
+      return { ...result, costUsd: lostUsd + cost };
     } catch (error) {
-      // A refused request (4xx) is not billed. Anything else may have been, so it counts.
-      const refused = error instanceof ModelError && error.status >= 400 && error.status < 500;
-      for (const settle of settles) settle(refused ? 0 : estimate);
+      settle(error instanceof ModelError ? dollars(error.charge) : estimate);
       throw error;
     }
   };
