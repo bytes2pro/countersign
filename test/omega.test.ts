@@ -5,8 +5,8 @@ import type { Outbox } from "../src/agent/agent";
 import { UnusableAnswer } from "../src/agent/agent";
 import { Budget, BudgetExceeded, metered } from "../src/agent/budget";
 import { modelInfo } from "../src/agent/models";
-import type { ChatRequest } from "../src/agent/nebius";
-import { nebiusProvider, omegaPlanner } from "../src/agent/omega";
+import type { ChatRequest } from "../src/agent/client";
+import { chatProvider, omegaPlanner } from "../src/agent/omega";
 import { systemPrompt, tools, userPrompt } from "../src/agent/prompt";
 import { call, fakeChat, gateFor, worldWith } from "./helpers";
 
@@ -101,7 +101,7 @@ describe("Omega on our Token Factory client", () => {
     const seen: ChatRequest[] = [];
     const chat = fakeChat([call("reply", reply, "c1"), call("reply", "{not json", "c2")]);
     await omegaPlanner(
-      nebiusProvider(async (request) => {
+      chatProvider(async (request) => {
         seen.push(structuredClone(request));
         return chat(request);
       }, { model }),
@@ -119,14 +119,14 @@ describe("Omega on our Token Factory client", () => {
   it("stays under the spending cap, and says so in the usual way", async () => {
     const s = setup();
     const chat = vi.fn();
-    const planner = omegaPlanner(nebiusProvider(metered(chat, modelInfo(model), [new Budget(0.000001)]), { model }));
+    const planner = omegaPlanner(chatProvider(metered(chat, modelInfo(model), [new Budget(0.000001)]), { model }));
     await expect(planner(s.turn, s.outbox)).rejects.toBeInstanceOf(BudgetExceeded);
     expect(chat).not.toHaveBeenCalled();
   });
 
   it("does not pass off a cut-off answer as one with nothing to propose", async () => {
     const s = setup();
-    const planner = omegaPlanner(nebiusProvider(async () => ({ ...answer, finishReason: "length" }), { model }));
+    const planner = omegaPlanner(chatProvider(async () => ({ ...answer, finishReason: "length" }), { model }));
     const error = await planner(s.turn, s.outbox).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(UnusableAnswer);
     expect((error as UnusableAnswer).costUsd).toBeCloseTo(0.01, 9);

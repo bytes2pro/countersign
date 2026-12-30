@@ -6,7 +6,7 @@
  * describe; `content` is where that decision is made.
  */
 import { ROOT_CONTEXT, type SpanContext, SpanStatusCode, type Span, trace, type Tracer } from "@opentelemetry/api";
-import type { ChatRequest, ChatResult } from "./agent/nebius";
+import type { ChatRequest, ChatResult } from "./agent/client";
 import type { MeteredChat } from "./agent/reader";
 
 const MAX_TEXT = 20_000;

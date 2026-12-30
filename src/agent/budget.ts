@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { writeAtomic } from "../core/files";
 import type { ModelInfo } from "./models";
-import { type Chat, type ChatRequest, NebiusError, type Usage } from "./nebius";
+import { type Chat, type ChatRequest, ModelError, type Usage } from "./client";
 
 export class BudgetExceeded extends Error {}
 
@@ -64,13 +64,13 @@ export function metered(chat: Chat, price: ModelInfo, budgets: Budget[]) {
     }
     try {
       const result = await chat(request);
-      // No usage in the reply means we charge the estimate.
-      const cost = result.usage ? costOf(result.usage, price) : estimate;
+      // The provider's own figure if it gives one. With no usage either, the estimate.
+      const cost = result.reportedCostUsd ?? (result.usage ? costOf(result.usage, price) : estimate);
       for (const settle of settles) settle(cost);
       return { ...result, costUsd: cost };
     } catch (error) {
       // A refused request (4xx) is not billed. Anything else may have been, so it counts.
-      const refused = error instanceof NebiusError && error.status >= 400 && error.status < 500;
+      const refused = error instanceof ModelError && error.status >= 400 && error.status < 500;
       for (const settle of settles) settle(refused ? 0 : estimate);
       throw error;
     }

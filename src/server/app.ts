@@ -10,9 +10,10 @@ import { z } from "zod";
 import type { Outbox, Planner } from "../agent/agent";
 import { Budget, BudgetExceeded, metered, VisitorLimits, type VisitorPolicy } from "../agent/budget";
 import { handleMessage } from "../agent/handle";
-import { modelInfo, READER_MODEL } from "../agent/models";
-import { type Chat, nebiusChat } from "../agent/nebius";
+import type { Chat } from "../agent/client";
+import { modelInfo, type ProviderId } from "../agent/models";
 import { livePlanner, type PlannerKind } from "../agent/planners";
+import { PROVIDERS } from "../agent/providers";
 import { modelReader, type Read } from "../agent/reader";
 import { DOCS_DIR, pageImages } from "../agent/render";
 import { sampleReader, scriptedPlanner } from "../agent/scripted";
@@ -29,8 +30,8 @@ import { obey } from "./heuristic";
 import { addComposed, composeShape, type How, MAX_VISITOR_MAILS, type Session, Sessions } from "./sessions";
 
 export type Config = {
-  /** Present only when a Nebius key is set. Without it the app is scripted. */
-  live?: { apiKey: string; baseUrl: string; model: string; planner?: PlannerKind };
+  /** Present only when a provider key is set. Without it the app is scripted. Nebius unless said. */
+  live?: { provider?: ProviderId; apiKey: string; baseUrl: string; model: string; planner?: PlannerKind };
   policy: VisitorPolicy & { runCapUsd: number };
   ledgerFile?: string;
   /** Where sessions are kept. Without it everything is in memory. */
@@ -55,8 +56,9 @@ export function createApp(config: Config) {
   });
   const readingCache = new Map<string, Reading>();
   const limits = new VisitorLimits(config.policy, config.ledgerFile ? { file: config.ledgerFile } : {});
+  const provider = PROVIDERS[config.live?.provider ?? "nebius"];
   const chat: Chat | undefined = config.live
-    ? nebiusChat({
+    ? provider.chat({
         apiKey: config.live.apiKey,
         baseUrl: config.live.baseUrl,
         ...(config.fetch ? { fetch: config.fetch } : {}),
@@ -74,7 +76,7 @@ export function createApp(config: Config) {
     if (how === "live") {
       const budget = new Budget(config.policy.runCapUsd);
       const budgets = [budget, limits.dayBudget];
-      const reader = modelReader(metered(chat!, modelInfo(READER_MODEL), budgets), READER_MODEL);
+      const reader = modelReader(metered(chat!, modelInfo(provider.model), budgets), provider.model);
       read = async (file) => {
         const own = session.readings.get(file.id);
         const cached = readingCache.get(file.id) ?? (own?.source === "model" ? own : undefined);

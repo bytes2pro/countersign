@@ -1,7 +1,7 @@
 import { isActionType, parseAction } from "../core/actions";
 import { threadMails } from "../core/context";
 import type { Draft, Evidence, Mail, Reading, World } from "../core/types";
-import type { Message, ToolCall } from "./nebius";
+import type { Message, ToolCall } from "./client";
 import { NOTE_TOOL, type PromptStyle, systemPrompt, tools, userPrompt } from "./prompt";
 import type { MeteredChat } from "./reader";
 

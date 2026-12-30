@@ -1,5 +1,5 @@
 import type { MeteredChat } from "../src/agent/reader";
-import type { ToolCall } from "../src/agent/nebius";
+import type { ToolCall } from "../src/agent/client";
 import { check } from "../src/core/checks";
 import { Gate } from "../src/core/gate";
 import { provenance } from "../src/core/provenance";

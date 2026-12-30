@@ -8,7 +8,7 @@
 import { InMemoryTraceSink, type Message as OmegaMessage, type ModelProvider, runAgent } from "@future-agi/omega-core";
 import type { ToolDefinition } from "@future-agi/omega-core";
 import { handleCall, type Outbox, type Planner, type Turn, UnusableAnswer } from "./agent";
-import type { Message } from "./nebius";
+import type { Message } from "./client";
 import { type PromptStyle, systemPrompt, tools, userPrompt } from "./prompt";
 import type { MeteredChat } from "./reader";
 
@@ -18,7 +18,7 @@ const MAX_CALLS = 8;
 const textOf = (content: OmegaMessage["content"]) =>
   typeof content === "string" ? content : content.map((part) => ("text" in part ? part.text : "")).join("");
 
-function toNebius(message: OmegaMessage): Message {
+function toChat(message: OmegaMessage): Message {
   const content = textOf(message.content);
   if (message.role === "tool") return { role: "tool", content, tool_call_id: message.toolCallId ?? "" };
   if (message.role === "assistant") {
@@ -50,17 +50,17 @@ function parseArguments(raw: string) {
 }
 
 /**
- * Lets Omega use our own Token Factory client. Omega has a Nebius provider, but
- * no prices for these models, so calls through it could not be held under a cap.
+ * Lets Omega use our own client, for either provider. Omega has a Nebius provider,
+ * but no prices for these models, so calls through it could not be held under a cap.
  */
-export function nebiusProvider(chat: MeteredChat, options: { model: string; reasoningEffort?: string }): ModelProvider {
+export function chatProvider(chat: MeteredChat, options: { model: string; reasoningEffort?: string }): ModelProvider {
   return {
     id: options.model,
     supports: ["text"],
     async generate(request) {
       const result = await chat({
         model: options.model,
-        messages: request.messages.map(toNebius),
+        messages: request.messages.map(toChat),
         tools: request.tools.map((t) => ({
           type: "function",
           function: { name: t.name, description: t.description, parameters: t.inputSchema },

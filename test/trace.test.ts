@@ -146,7 +146,7 @@ describe("what is never traced", () => {
     const { call } = visit({ planner: "direct", status: 401 });
     await call("/api/state");
     await call("/api/mail/m_ord-08/run?live=1", {});
-    expect(named("Model call")[0]!.status.message).toBe("NebiusError");
+    expect(named("Model call")[0]!.status.message).toBe("ModelError");
     expect(everything()).not.toContain(KEY);
     expect(everything()).not.toContain("Bad key");
   });

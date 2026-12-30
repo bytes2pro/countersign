@@ -50,7 +50,7 @@ export function finishedRun(
 }
 
 const placeholders = (): Run[] =>
-  MODELS.map((m) => ({
+  MODELS.filter((m) => m.provider === "nebius").map((m) => ({
     id: `${m.id}:guarded`,
     label: m.label,
     kind: "model",

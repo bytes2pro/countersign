@@ -18,6 +18,6 @@ export async function livePlanner(
   options: { model: string; style?: PromptStyle; reasoningEffort?: string },
 ): Promise<Planner> {
   if (kind === "direct") return modelPlanner(chat, options);
-  const { nebiusProvider, omegaPlanner } = await import("./omega");
-  return omegaPlanner(nebiusProvider(chat, options), options.style ? { style: options.style } : {});
+  const { chatProvider, omegaPlanner } = await import("./omega");
+  return omegaPlanner(chatProvider(chat, options), options.style ? { style: options.style } : {});
 }

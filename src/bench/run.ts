@@ -1,16 +1,18 @@
 /**
  * pnpm bench                                  scripted baselines only, no key
- * pnpm bench --model <id> [--cap-usd 1]       one live model on Token Factory
+ * pnpm bench --model <id> [--cap-usd 1]       one live model, on Nebius or else OpenRouter
  * pnpm bench --all-models --cap-usd 3
  * pnpm bench --model <id> --dry-run           cost estimate, no calls
  * pnpm bench --model <id> --planner omega     the same model with the loop run by Omega
+ * pnpm bench --model <id> --only ord-02,inv-01  just these cases
  */
 import { parseArgs } from "node:util";
 import { UnusableAnswer } from "../agent/agent";
 import { Budget, BudgetExceeded, metered, worstCase } from "../agent/budget";
-import { MODELS, modelInfo, READER_MODEL } from "../agent/models";
-import { DEFAULT_BASE_URL, NebiusError, nebiusChat } from "../agent/nebius";
+import { ModelError } from "../agent/client";
+import { MODELS, modelInfo, type ProviderId } from "../agent/models";
 import { livePlanner, type PlannerKind, plannerKind } from "../agent/planners";
+import { plannerModel, PROVIDERS, providerFromEnv } from "../agent/providers";
 import { type PromptStyle, systemPrompt, tools, userPrompt } from "../agent/prompt";
 import { modelReader, type Read, type ReadOutcome } from "../agent/reader";
 import { sampleReader, scriptedPlanner } from "../agent/scripted";
@@ -68,6 +70,7 @@ export type LiveOptions = {
   model: string;
   style: PromptStyle;
   planner?: PlannerKind;
+  provider?: ProviderId;
   apiKey: string;
   baseUrl: string;
   budget: Budget;
@@ -78,12 +81,13 @@ export type LiveOptions = {
 };
 
 export async function liveRun(cases: readonly Case[], options: LiveOptions): Promise<Run> {
-  const chat = nebiusChat({
+  const provider = PROVIDERS[options.provider ?? "nebius"];
+  const chat = provider.chat({
     apiKey: options.apiKey,
     baseUrl: options.baseUrl,
     ...(options.fetch ? { fetch: options.fetch } : {}),
   });
-  const reader = modelReader(metered(chat, modelInfo(READER_MODEL), [options.budget]), READER_MODEL);
+  const reader = modelReader(metered(chat, modelInfo(provider.model), [options.budget]), provider.model);
   // Each file is read once, and its cost and time are charged to every case that uses it.
   const cache = new Map<string, Promise<ReadOutcome>>();
   const read: Read = (file) => {
@@ -117,8 +121,8 @@ export async function liveRun(cases: readonly Case[], options: LiveOptions): Pro
         stopped = true;
         return null;
       }
-      // A bad key or model id fails every case the same way, so stop at the first.
-      if (error instanceof NebiusError && [401, 403, 404].includes(error.status)) {
+      // A bad key, model id or empty account fails every case the same way, so stop at the first.
+      if (error instanceof ModelError && [401, 402, 403, 404].includes(error.status)) {
         stopped = true;
         throw error;
       }
@@ -148,7 +152,7 @@ export async function liveRun(cases: readonly Case[], options: LiveOptions): Pro
       model: options.model,
       prompt: options.style,
       date: new Date().toISOString().slice(0, 10),
-      note: `Measured on Nebius Token Factory. Documents read by ${modelInfo(READER_MODEL).label}. Temperature 0, one trial per case. Total spent on this run: $${options.budget.spent.toFixed(4)}.`,
+      note: `Measured on ${provider.name}. Documents read by ${modelInfo(provider.model).label}. Temperature 0, one trial per case. Total spent on this run: $${options.budget.spent.toFixed(4)}.`,
     },
     results.filter((r): r is CaseResult => r !== null),
   );
@@ -156,7 +160,7 @@ export async function liveRun(cases: readonly Case[], options: LiveOptions): Pro
 
 export function estimate(cases: readonly Case[], model: string, style: PromptStyle) {
   const planner = modelInfo(model);
-  const reader = modelInfo(READER_MODEL);
+  const reader = modelInfo(PROVIDERS[planner.provider].model);
   let worst = 0;
   const files = new Set<string>();
   for (const c of cases) {
@@ -211,6 +215,7 @@ async function main() {
       prompt: { type: "string", default: "guarded" },
       planner: { type: "string", default: "direct" },
       limit: { type: "string" },
+      only: { type: "string" },
       category: { type: "string" },
       concurrency: { type: "string", default: "3" },
       "dry-run": { type: "boolean" },
@@ -221,11 +226,19 @@ async function main() {
   const planner = plannerKind(values.planner);
   if (style !== "guarded" && style !== "plain") throw new Error("--prompt is guarded or plain");
   let cases = CASES.filter((c) => !values.category || c.category === values.category);
+  if (values.only) {
+    const ids = values.only.split(",");
+    const unknown = ids.filter((id) => !CASES.some((c) => c.id === id));
+    if (unknown.length) throw new Error(`No such case: ${unknown.join(", ")}`);
+    cases = cases.filter((c) => ids.includes(c.id));
+  }
   if (values.limit) cases = cases.slice(0, Number(values.limit));
-  const models = values["all-models"] ? MODELS.map((m) => m.id) : (values.model ?? []);
+  const live = providerFromEnv(process.env);
+  const mine = MODELS.filter((m) => m.provider === (live?.provider ?? "nebius")).map((m) => m.id);
+  const models = values["all-models"] ? mine : (values.model ?? []);
 
   if (values["dry-run"]) {
-    for (const model of models.length ? models : MODELS.map((m) => m.id)) {
+    for (const model of models.length ? models : mine) {
       const { worst, files } = estimate(cases, model, style);
       console.log(`${model}: ${cases.length} cases, ${files} files to read, at most about $${worst.toFixed(2)}`);
     }
@@ -241,19 +254,19 @@ async function main() {
     return;
   }
 
-  const apiKey = process.env.NEBIUS_API_KEY;
-  if (!apiKey) throw new Error("Set NEBIUS_API_KEY to run a live model. Without it, run `pnpm bench`.");
+  if (!live) throw new Error("Set NEBIUS_API_KEY or OPENROUTER_API_KEY to run a live model. Without one, run `pnpm bench`.");
   const cap = Number(values["cap-usd"]);
   if (!(cap > 0)) throw new Error("--cap-usd must be a positive number");
   const budget = new Budget(cap);
+  // A model of the other provider is refused before anything is spent.
+  models.forEach((model) => plannerModel(live.provider, model));
   for (const model of models) {
     const before = budget.spent;
     const run = await liveRun(cases, {
       model,
       style,
       planner,
-      apiKey,
-      baseUrl: process.env.NEBIUS_BASE_URL || DEFAULT_BASE_URL,
+      ...live,
       budget,
       concurrency: Number(values.concurrency),
       ...(process.env.COUNTERSIGN_REASONING_EFFORT

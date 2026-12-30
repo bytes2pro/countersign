@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Attachment, Reading } from "../core/types";
-import { type ChatRequest, type ChatResult, NebiusError } from "./nebius";
+import { type ChatRequest, type ChatResult, ModelError } from "./client";
 import { pageImages } from "./render";
 
 export type MeteredChat = (request: ChatRequest) => Promise<ChatResult & { costUsd: number }>;
@@ -53,7 +53,7 @@ export function modelReader(chat: MeteredChat, model: string): Read {
     };
     const result = await chat(request).catch((error: unknown) => {
       // If the schema itself is refused, the prompt still asks for the same JSON.
-      if (!(error instanceof NebiusError) || error.status !== 400) throw error;
+      if (!(error instanceof ModelError) || error.status !== 400) throw error;
       const { response_format: _, ...plain } = request;
       return chat(plain);
     });

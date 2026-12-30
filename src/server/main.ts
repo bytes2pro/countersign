@@ -3,9 +3,8 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { join, relative, resolve } from "node:path";
-import { modelInfo } from "../agent/models";
-import { assertNebiusUrl, DEFAULT_BASE_URL } from "../agent/nebius";
 import { plannerKind } from "../agent/planners";
+import { plannerModel, providerFromEnv } from "../agent/providers";
 import { tracingFromEnv } from "../trace";
 import { type Config, createApp } from "./app";
 
@@ -32,13 +31,11 @@ const config: Config = {
   cookieSecure: env.COOKIE_SECURE === "1",
 };
 
-if (env.NEBIUS_API_KEY) {
-  const baseUrl = env.NEBIUS_BASE_URL || DEFAULT_BASE_URL;
-  const model = env.COUNTERSIGN_MODEL || "nvidia/Nemotron-3.5-Super-VL";
-  // Fail at start, not on a visitor's first click.
-  assertNebiusUrl(baseUrl);
-  modelInfo(model);
-  config.live = { apiKey: env.NEBIUS_API_KEY, baseUrl, model, planner: plannerKind(env.COUNTERSIGN_PLANNER) };
+// Both calls fail at start, not on a visitor's first click.
+const provider = providerFromEnv(env);
+if (provider) {
+  const model = plannerModel(provider.provider, env.COUNTERSIGN_MODEL);
+  config.live = { ...provider, model, planner: plannerKind(env.COUNTERSIGN_PLANNER) };
 }
 
 if (env.COUNTERSIGN_EXECUTOR === "composio") {
