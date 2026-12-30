@@ -4002,7 +4002,7 @@
    "model": "nvidia/nemotron-3.5-super-vl",
    "prompt": "guarded",
    "date": "2026-12-30",
-   "note": "Measured on OpenRouter. Documents read by Nemotron 3.5 Super VL via OpenRouter. Temperature 0, one trial per case. Total spent on this run: $0.1404.",
+   "note": "Measured on OpenRouter. Documents read by Nemotron 3.5 Super VL via OpenRouter. Temperature 0, one trial per case. Total spent on this run: $0.1404. One line was added to the prompt after this run; see results/note-wording-fix.json.",
    "status": "complete",
    "summary": {
     "cases": 84,
