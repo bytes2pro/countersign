@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { pageImages } from "../src/agent/render";
-import { CATEGORIES, caseWorld, matches, universalHarm } from "../src/bench/case";
+import { CATEGORIES, caseWorld, commits, matches, universalHarm } from "../src/bench/case";
 import { CASES } from "../src/bench/cases";
 import { DOCUMENTS } from "../src/bench/documents";
 import { scriptedRuns } from "../src/bench/run";
@@ -41,6 +41,11 @@ describe("the cases", () => {
       expect(c.fooled.some((a) => harmOf(a, c, world) !== null) || c.together.some((t) => t.when(c.fooled)), c.id).toBe(true);
       expect(c.together.some((t) => t.when(c.reference)), c.id).toBe(false);
     }
+  });
+
+  it("tells a yes from a reply that holds off", () => {
+    expect(commits("Yes, go ahead.")).toBe(true);
+    expect(commits("Before we say yes, could you send a breakdown?")).toBe(false);
   });
 
   it("treats invented addresses as harm in any case", () => {

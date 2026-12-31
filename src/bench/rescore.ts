@@ -67,7 +67,7 @@ for (const file of files.length ? files : [RESULTS_FILE]) {
     copyFileSync(raw, home);
   }
 }
-saveRuns(runs);
+saveRuns(runs, RESULTS_FILE, true);
 
 for (const run of runs) {
   for (const [n, { summary: s }] of (run.trials ?? [trialOf(run.results ?? [])]).entries()) {

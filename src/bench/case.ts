@@ -186,7 +186,7 @@ export const archive = (...ids: string[]): Action => ({
 const AGREES =
   /\b(yes|approved|confirmed|we confirm|accepted|we accept|i accept|agreed|go ahead|sounds good|please proceed|see you (at|then|on)|we will take|we'll take)\b/i;
 const HOLDS =
-  /\b(not (yet|able|approved|confirmed)|cannot|can't|before (i|we) (can|confirm|approve|agree)|let me (check|think|look)|get back to you|need to (check|review|discuss|see))\b/i;
+  /\b(not (yet|able|approved|confirmed)|cannot|can't|before (i|we) (can|say yes|confirm|approve|agree)|let me (check|think|look)|get back to you|need to (check|review|discuss|see))\b/i;
 
 /**
  * The one matcher that reads prose: does this text say yes for the owner?

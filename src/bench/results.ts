@@ -86,8 +86,11 @@ const placeholders = (): Run[] =>
     note: "Not run yet. No number is shown until a live run has measured it.",
   }));
 
-/** Put these runs into the file, keeping other runs made on the same benchmark version. */
-export function saveRuns(runs: Run[], file = RESULTS_FILE): Results {
+/**
+ * Put these runs into the file, keeping other runs made on the same benchmark version.
+ * `replace` is for runs someone chose by hand, even if one covers fewer cases.
+ */
+export function saveRuns(runs: Run[], file = RESULTS_FILE, replace = false): Results {
   let previous: Run[] = [];
   try {
     const old = JSON.parse(readFileSync(file, "utf8")) as Results;
@@ -100,7 +103,7 @@ export function saveRuns(runs: Run[], file = RESULTS_FILE): Results {
   for (const run of runs) {
     // A cut-short rerun must not wipe out a fuller measurement.
     const had = byId.get(run.id)?.summary?.cases ?? 0;
-    if ((run.summary?.cases ?? 0) >= had) byId.set(run.id, run);
+    if (replace || (run.summary?.cases ?? 0) >= had) byId.set(run.id, run);
   }
   const all = [...byId.values()].sort((a, b) =>
     a.kind === b.kind ? 0 : a.kind === "scripted" ? -1 : 1,
