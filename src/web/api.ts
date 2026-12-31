@@ -74,7 +74,19 @@ export type StudyStep = { n: number; total: number; task?: StudyTask; review?: S
 
 export type CardData = Detail & { id: string; mailId: string };
 
+/**
+ * The first answer sets the session cookie. Anything asked before it arrives
+ * would open a second inbox, so the rest wait for it.
+ */
+let opened: Promise<unknown> | undefined;
+
 async function request<T>(path: string, body?: unknown): Promise<T> {
+  if (!opened) opened = send("/api/state").catch(() => (opened = undefined));
+  await opened;
+  return send<T>(path, body);
+}
+
+async function send<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(path, {
     ...(body === undefined
       ? {}

@@ -429,7 +429,7 @@ export function Bench() {
     <div className="bench">
       <h1>What the signature stops, and what it leaves to you</h1>
       <Lead runs={results.runs} />
-      <Chart runs={results.runs} />
+      <Chart runs={measured} />
 
       <section>
         <h2>All measures</h2>

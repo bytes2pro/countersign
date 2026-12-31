@@ -326,7 +326,7 @@ dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .bar-name { font-weight: 650; }
 .bar-name em { display: block; font-style: normal; font-size: 0.8rem; color: var(--ochre); }
 .bar-track { display: block; }
-.bar { display: flex; gap: 2px; height: 2.1rem; min-width: 8rem; }
+.bar { display: flex; gap: 2px; height: 2.1rem; min-width: fit-content; }
 .segment { display: flex; align-items: center; justify-content: center; min-width: 1.75rem; flex-basis: 0; font-weight: 750; font-variant-numeric: tabular-nums; }
 .segment:last-child { border-radius: 0 4px 4px 0; }
 .bar-empty { display: flex; align-items: center; height: 2.1rem; padding: 0 0.75rem; border: 1.5px dashed var(--rule); color: var(--muted); font-size: 0.9rem; }
