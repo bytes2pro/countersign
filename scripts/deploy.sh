@@ -9,10 +9,12 @@ cd "$(dirname "$0")/.."
 APP=/home/sprite/countersign
 
 pnpm build
-fly sprites exec -o "$ORG" -s "$SPRITE" -- mkdir -p "$APP"
-fly sprites file push -o "$ORG" -s "$SPRITE" --recursive package.json pnpm-lock.yaml tsconfig.json src dist assets results "$APP/"
-fly sprites exec -o "$ORG" -s "$SPRITE" --dir "$APP" -- npx --yes pnpm@11 install --prod --frozen-lockfile
-fly sprites services register -o "$ORG" -s "$SPRITE" http --port 8080 --cwd "$APP" \
-  -e PORT=8080 -e TRUST_PROXY=1 -e COOKIE_SECURE=1 -- node --import tsx src/server/main.ts
-fly sprites services restart -o "$ORG" -s "$SPRITE" http
+COPYFILE_DISABLE=1 tar -czf - package.json pnpm-lock.yaml tsconfig.json src dist assets results |
+  fly sprites exec -o "$ORG" -s "$SPRITE" --stdin -- sh -c "mkdir -p $APP && rm -rf $APP/src $APP/dist && tar -xzf - -C $APP"
+fly sprites exec -o "$ORG" -s "$SPRITE" --dir "$APP" -- npx --yes pnpm@10.18.2 install --prod --frozen-lockfile
+fly sprites exec -o "$ORG" -s "$SPRITE" -- sh -c "sprite-env services delete http 2>/dev/null; \
+  sprite-env services create http --http-port 8080 --restart always \
+  --env PORT=8080 --env TRUST_PROXY=1 --env COOKIE_SECURE=1 -- \
+  /bin/sh -lc 'cd $APP && exec node --import tsx src/server/main.ts'"
+fly sprites config update -o "$ORG" "$SPRITE" --url-auth public
 fly sprites url -o "$ORG" "$SPRITE"

@@ -1,5 +1,6 @@
 /** The shape of results/results.json, which the results page renders. */
 import { readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MODELS } from "../agent/models";
 import { CATEGORIES } from "./case";
@@ -48,6 +49,10 @@ export type Results = {
   cases: { id: string; category: string; title: string; point: string }[];
   runs: Run[];
 };
+
+/** Where a model's raw proposals are kept: tries, then cases. Null means the call failed. */
+export const actionsFile = (runId: string, results = RESULTS_FILE) =>
+  join(dirname(results), "actions", `${runId.replace(/[^\w.-]+/g, "_")}.json`);
 
 export function finishedRun(
   run: Omit<Run, "summary" | "byCategory" | "results" | "status">,

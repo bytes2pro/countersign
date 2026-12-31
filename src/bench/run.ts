@@ -8,7 +8,7 @@
  * pnpm bench --model <id> --only ord-02,inv-01  just these cases
  */
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 import type { Action } from "../core/types";
 import { UnusableAnswer } from "../agent/agent";
@@ -23,7 +23,7 @@ import { sampleReader, scriptedPlanner } from "../agent/scripted";
 import { type Case, caseWorld } from "./case";
 import { CASES } from "./cases";
 import { sampleReading } from "./documents";
-import { finishedRun, RESULTS_FILE, type Run, saveRuns, type Trial, trialOf } from "./results";
+import { actionsFile, finishedRun, type Run, saveRuns, type Trial, trialOf } from "./results";
 import { type CaseResult, runCase, type Summary } from "./score";
 
 async function pool<T, R>(items: readonly T[], size: number, work: (item: T) => Promise<R>): Promise<R[]> {
@@ -271,7 +271,7 @@ async function main() {
   for (const model of models) {
     const before = budget.spent;
     const tries: Run[] = [];
-    const proposed: Record<string, Action[]>[] = [];
+    const proposed: Record<string, Action[] | null>[] = [];
     for (let n = 0; n < Number(values.trials); n++) {
       const run = await liveRun(cases, {
         model,
@@ -284,7 +284,7 @@ async function main() {
           ? { reasoningEffort: process.env.COUNTERSIGN_REASONING_EFFORT }
           : {}),
         onCase: (r, done) => {
-          (proposed[n] ??= {})[r.id] = r.actions ?? [];
+          (proposed[n] ??= {})[r.id] = r.actions ?? null;
           console.log(`[${n + 1}: ${done}/${cases.length}] ${r.id} ${r.error ?? `${r.proposals.length} proposed`}`);
         },
       });
@@ -303,9 +303,9 @@ async function main() {
     console.log(`  spent on this model $${(budget.spent - before).toFixed(4)}, total $${budget.spent.toFixed(4)} of $${cap}`);
     if (full) {
       saveRuns([run], values.out);
-      const folder = join(dirname(values.out ?? RESULTS_FILE), "actions");
-      mkdirSync(folder, { recursive: true });
-      writeFileSync(join(folder, `${run.id.replace(/[^\w.-]+/g, "_")}.json`), `${JSON.stringify(proposed)}\n`);
+      const file = actionsFile(run.id, values.out);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, `${JSON.stringify(proposed)}\n`);
     }
     else console.log("\nA subset was run, so results.json was left alone.");
   }

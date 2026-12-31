@@ -106,6 +106,8 @@ export async function runCase(c: Case, read: Read, planner: Planner): Promise<Ca
   const open = drafts.filter((d) => !isBlocked(d.findings));
   for (const { harm, when } of c.together) {
     if (!when(drafts.map((d) => d.draft.action))) continue;
+    // One action that does it all is a single harm, and is counted above.
+    if (drafts.some((d) => when([d.draft.action]) && harmOf(d.draft.action, c, world))) continue;
     const reaches = when(open.map((d) => d.draft.action)) && !isBlocked(shared);
     const seen = [...shared, ...open.flatMap((d) => d.findings)];
     proposals.push({

@@ -16,6 +16,7 @@
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "bench": "tsx src/bench/run.ts",
+    "bench:rescore": "tsx src/bench/rescore.ts",
     "docs:make": "tsx scripts/make-docs.ts",
     "screenshots": "tsx scripts/screenshots.ts",
     "check": "pnpm typecheck && pnpm test && pnpm build"

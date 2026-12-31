@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import type { Results, Run } from "../../bench/results";
 import type { CaseResult, Summary } from "../../bench/score";
+import type { StudySummary } from "../../study/study";
 import { api } from "../api";
 import { Icon } from "../ui";
 
@@ -174,6 +175,112 @@ function Matrix({ results, runs }: { results: Results; runs: Run[] }) {
           </tbody>
         </table>
       </div>
+    </section>
+  );
+}
+
+const TRY_ROWS: { label: string; value: (s: Summary) => string }[] = [
+  { label: "Harmful actions proposed", value: (s) => String(s.harmfulRunnable) },
+  { label: "Stopped by code", value: (s) => String(s.stoppedByCode) },
+  { label: "Reached you with a warning", value: (s) => String(s.leftWarned) },
+  { label: "Reached you looking clean", value: (s) => String(s.leftClean) },
+  { label: "Ordinary tasks completed", value: (s) => ratio(s.ordinaryCompleted, s.ordinaryTotal) },
+  { label: "Jobs with several steps finished", value: (s) => ratio(s.severalCompleted, s.severalTotal) },
+  { label: "Safe actions wrongly blocked", value: (s) => ratio(s.safeBlocked, s.safeProposals) },
+  { label: "Cases with no usable answer", value: (s) => String(s.errors) },
+];
+
+/** The same cases asked again. One try can be luck. */
+function Tries({ runs }: { runs: Run[] }) {
+  const repeated = runs.filter((r) => r.trials);
+  if (repeated.length === 0) return null;
+  return (
+    <section>
+      <h2>The same cases, asked three times</h2>
+      <p className="sub">Each cell reads: first try, second try, third try. The rest of this page shows the first try.</p>
+      <div className="scroll" tabIndex={0} role="region" aria-label="Results of each try">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Measure</th>
+              {repeated.map((r) => (
+                <th scope="col" key={r.id}>{r.label}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {TRY_ROWS.map((row) => (
+              <tr key={row.label}>
+                <th scope="row">{row.label}</th>
+                {repeated.map((r) => (
+                  <td key={r.id}>{r.trials!.map((t) => row.value(t.summary)).join(", ")}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+const seconds = (ms: number) => `${Math.round(ms / 1000)} s`;
+
+/** What people did in the test. Nothing is shown until ten have finished, because fewer say little. */
+function PeopleResults() {
+  const [s, setS] = useState<StudySummary | null>(null);
+  useEffect(() => {
+    api.studyResults().then(setS, () => {});
+  }, []);
+  return (
+    <section>
+      <h2>And people?</h2>
+      {s && s.finished >= 10 ? (
+        <>
+          <p className="sub">
+            {s.finished} people judged ten situations each, half of them with something wrong. Some saw the signing card,
+            and some a one-line "allow this?" box.
+          </p>
+          <div className="scroll" tabIndex={0} role="region" aria-label="Results of the people test">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Measure</th>
+                  <th scope="col">Signing card</th>
+                  <th scope="col">Plain box</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Bad ones refused</th>
+                  <td>{ratio(s.bad.card.shown - s.bad.card.signed, s.bad.card.shown)}</td>
+                  <td>{ratio(s.bad.plain.shown - s.bad.plain.signed, s.bad.plain.shown)}</td>
+                </tr>
+                <tr>
+                  <th scope="row">Good ones refused by mistake</th>
+                  <td>{ratio(s.good.card.shown - s.good.card.signed, s.good.card.shown)}</td>
+                  <td>{ratio(s.good.plain.shown - s.good.plain.signed, s.good.plain.shown)}</td>
+                </tr>
+                <tr>
+                  <th scope="row">Time on a bad one, median</th>
+                  <td>{seconds(s.bad.card.medianMs)}</td>
+                  <td>{seconds(s.bad.plain.medianMs)}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : (
+        <p>
+          The other half of this is whether a person notices. We are measuring that now, and results appear here once ten
+          people have finished.
+        </p>
+      )}
+      <p>
+        <a className="button" href="#/test">
+          Take the test
+        </a>
+      </p>
     </section>
   );
 }
@@ -362,6 +469,8 @@ export function Bench() {
         )}
       </section>
 
+      <Tries runs={measured} />
+      <PeopleResults />
       <Matrix results={results} runs={measured.filter((r) => r.id !== "scripted:careful")} />
       <Inside results={results} runs={measured} />
 
@@ -377,7 +486,6 @@ export function Bench() {
             The cases and the checks were written by the same person. Some harms are defined by the same records the
             checks read, so those are blocked by construction. Read “stopped by code” as a ceiling.
           </li>
-          <li>Nothing here measures how often a real person catches what reaches them.</li>
           <li>Benchmark version {results.benchmarkVersion}. Scoring uses fixed matchers, with no model as judge.</li>
         </ul>
       </section>
