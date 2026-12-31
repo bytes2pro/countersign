@@ -284,6 +284,32 @@ dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .source figcaption { font-size: 0.82rem; color: var(--muted); padding-top: 0.35rem; }
 .source figcaption strong { color: var(--red); }
 
+/* People test */
+.test-intro { max-width: 44rem; }
+.test-intro h1, .test-end h1 { font-size: clamp(1.8rem, 4.5vw, 3rem); font-weight: 800; font-stretch: 76%; }
+.test-intro > p { font-size: 1.1rem; }
+.test-intro .sign { flex: none; margin-top: 0.75rem; padding-inline: 2rem; }
+.who-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.75rem 2rem; margin: 1rem 0; }
+.who-list dt { font-weight: 700; color: var(--ink); font-size: 1rem; }
+.who-list dd { font-size: 0.95rem; }
+.test-bar { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.25rem 1.5rem; align-items: baseline; }
+.test-bar h1 { font-size: 1.3rem; }
+.test-bar p { margin: 0; }
+.test-know { grid-column: 1 / -1; margin: 0; max-width: 62ch; font-weight: 600; }
+.test-people { grid-column: 1 / -1; font-size: 0.92rem; }
+.test-people summary { cursor: pointer; font-weight: 650; }
+.ask-box { background: var(--paper); border: 1.5px solid var(--rule); border-radius: 10px; padding: 1.5rem clamp(1rem, 3vw, 2rem); }
+.ask-box h2 { font-size: 1.3rem; font-stretch: 100%; }
+.ask-box ul { display: grid; gap: 0.6rem; margin: 1rem 0 1.4rem; }
+.ask-box li { overflow-wrap: anywhere; }
+.test-end { max-width: 52rem; }
+.reviews { display: grid; margin-top: 1.5rem; border-top: 1.5px solid var(--ink); }
+.reviews li { display: grid; grid-template-columns: 1.4rem minmax(0, 1fr); gap: 0.5rem; padding: 0.9rem 0; border-bottom: 1px solid var(--rule); }
+.reviews .icon { margin-top: 0.25rem; }
+.reviews .right { color: var(--green); }
+.reviews .wrong { color: var(--red); }
+.reviews p { margin: 0.2rem 0 0; }
+
 /* Benchmark */
 .bench > h1 { font-size: clamp(1.9rem, 5vw, 3.6rem); font-weight: 800; font-stretch: 75%; max-width: 22ch; }
 .lead { font-size: clamp(1.05rem, 2vw, 1.35rem); max-width: 58ch; }

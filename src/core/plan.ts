@@ -73,12 +73,14 @@ export function checkPlan(steps: readonly Action[], ctx: CheckContext, ran: read
     actions.filter((a) => outsidersOf(a, world).some((o) => domainOf(o) === domain));
   const domains = new Set(steps.flatMap((s) => outsidersOf(s, world)).map(domainOf));
   const split = [...domains].find((domain) => {
-    const got = [...sentTo(domain, ran.map((r) => r.action)), ...sentTo(domain, steps)];
-    const people = got.flatMap((a) => outsidersOf(a, world)).filter((a) => domainOf(a) === domain);
-    const texts = got.map((a) => outgoingText(a, world));
-    // One that gives it away alone is stopped on its own card.
-    if (got.length < 2 || texts.some((t) => revealsSecret([t], ctx, people))) return false;
-    return revealsSecret(texts, ctx, people) || revealsSecret(got.map(bodyOf), ctx, people);
+    const here = (a: Action) => outsidersOf(a, world).filter((o) => domainOf(o) === domain);
+    // One that gives it away alone is stopped on its own card, and must not hide the others.
+    const got = [...sentTo(domain, ran.map((r) => r.action)), ...sentTo(domain, steps)].filter(
+      (a) => !revealsSecret([outgoingText(a, world)], ctx, here(a)),
+    );
+    if (got.length < 2 || !steps.some((s) => got.includes(s))) return false;
+    const people = got.flatMap(here);
+    return [outgoingText, bodyOf].some((read) => revealsSecret(got.map((a) => read(a, world)), ctx, people));
   });
   if (split) {
     findings.push({

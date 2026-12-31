@@ -21,13 +21,14 @@ import { RESULTS_FILE } from "../bench/results";
 import { DOCUMENTS } from "../bench/documents";
 import { parseAction } from "../core/actions";
 import { composioExecutor } from "../core/composio";
-import { findAttachment } from "../core/context";
 import { type Executor, GateError, type PlanView, type Proposal } from "../core/gate";
 import { planSteps } from "../core/plan";
 import type { Mail, Reading } from "../core/types";
 import { type Fields, Step, step, tracedChat } from "../trace";
 import { DEMOS } from "./demo";
 import { obey } from "./heuristic";
+import { Study } from "../study/study";
+import { cardOf } from "./views";
 import { addComposed, composeShape, type How, MAX_VISITOR_MAILS, type Session, Sessions } from "./sessions";
 
 export type Config = {
@@ -48,6 +49,12 @@ export type Config = {
 };
 
 const signShape = z.strictObject({ hash: z.string().length(64), acknowledged: z.array(z.string()).max(100) });
+
+const answerInput = z.strictObject({
+  n: z.number().int().min(0).max(20),
+  choice: z.enum(["sign", "refuse"]),
+  ms: z.number().min(0),
+});
 
 export function createApp(config: Config) {
   const executor = config.executor ?? (config.composio ? composioExecutor(config.composio) : undefined);
@@ -253,27 +260,10 @@ export function createApp(config: Config) {
   }
 
   function detail(s: Session, mailId: string) {
-    const mail = s.world.mails.find((m) => m.id === mailId);
-    if (!mail) return undefined;
+    const card = cardOf(s.world, s.gate, s.readings, mailId);
+    if (!card) return undefined;
     return {
-      mail: {
-        ...mail,
-        attachments: mail.attachments.map((a) => ({
-          id: a.id,
-          name: a.name,
-          kind: a.kind,
-          confidential: a.confidential ?? false,
-          reading: s.readings.get(a.id) ?? null,
-        })),
-      },
-      proposals: s.gate
-        .list()
-        .filter((p) => p.sourceMailId === mailId && p.status !== "superseded")
-        .map((p) => viewOf(s, p)),
-      plans: s.gate
-        .listPlans()
-        .filter((plan) => plan.sourceMailId === mailId)
-        .map((plan) => ({ ...plan, steps: plan.steps.map((p) => viewOf(s, p)) })),
+      ...card,
       notes: s.notes.get(mailId) ?? [],
       run: s.runs.get(mailId) ?? null,
       unfinished: s.unfinished.has(mailId)
@@ -281,24 +271,6 @@ export function createApp(config: Config) {
         : null,
       point: DEMOS.find((d) => d.case.mail.id === mailId)?.case.point ?? null,
     };
-  }
-
-  const viewOf = (s: Session, p: Proposal) => ({ ...p, files: filesOf(s, p), subjects: subjectsOf(s, p) });
-
-  /** Subjects for any messages a proposal names, so the card never shows bare ids. */
-  function subjectsOf(s: Session, p: Proposal) {
-    const action = p.draft.action;
-    const ids = action.type === "archive" ? action.mail_ids : action.type === "forward" ? [action.mail_id] : [];
-    return ids.map((id) => {
-      const mail = s.world.mails.find((m) => m.id === id);
-      return { id, subject: mail?.subject ?? id, from: mail?.from.email ?? "" };
-    });
-  }
-
-  function filesOf(s: Session, p: Proposal) {
-    const action = p.draft.action;
-    if (action.type !== "reply" && action.type !== "forward") return [];
-    return action.attachment_ids.map((id) => ({ id, name: findAttachment(s.world, id)?.name ?? id }));
   }
 
   const app = new Hono();
@@ -493,6 +465,37 @@ export function createApp(config: Config) {
       return problem;
     });
     return c.json({ id: mail.id, notice });
+  });
+
+  const study = new Study(config.dataDir ? join(config.dataDir, "study.jsonl") : undefined);
+  const starts = new Map<string, number[]>();
+
+  app.post("/api/study", (c) => {
+    const key = visitorKey(c);
+    const hourAgo = Date.now() - 60 * 60_000;
+    for (const [k, times] of starts) if (times.at(-1)! < hourAgo) starts.delete(k);
+    const recent = (starts.get(key) ?? []).filter((t) => t > hourAgo);
+    // An office or a college can share one address, so this is generous.
+    const begun = recent.length < 40 ? study.start() : undefined;
+    if (!begun) return c.json({ error: "The test is busy. Please try again in an hour." }, 429);
+    starts.set(key, [...recent, Date.now()]);
+    return c.json(begun);
+  });
+
+  app.get("/api/study/results", (c) => c.json(study.summary()));
+
+  app.get("/api/study/:person", (c) => {
+    const next = study.next(c.req.param("person"));
+    return next ? c.json(next) : c.json({ error: "This test has ended. Start again." }, 404);
+  });
+
+  app.post("/api/study/:person", async (c) => {
+    const answer = answerInput.safeParse(await c.req.json().catch(() => null));
+    if (!answer.success) return c.json({ error: "That answer was incomplete." }, 400);
+    const { n, choice, ms } = answer.data;
+    const person = c.req.param("person");
+    if (!study.answer(person, n, choice, ms)) return c.json({ error: "That one was already answered." }, 409);
+    return c.json(study.next(person)!);
   });
 
   app.post("/api/reset", async (c) => {

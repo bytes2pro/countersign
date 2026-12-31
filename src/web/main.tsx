@@ -8,14 +8,16 @@ import { Bench } from "./views/Bench";
 import { Card } from "./views/Card";
 import { Inbox } from "./views/Inbox";
 import { Plan } from "./views/Plan";
+import { Study } from "./views/Study";
 
-type Route = { view: "inbox"; mail?: string } | { view: "card"; id: string } | { view: "plan"; id: string } | { view: "benchmark" };
+type Route = { view: "inbox"; mail?: string } | { view: "card"; id: string } | { view: "plan"; id: string } | { view: "benchmark" } | { view: "test" };
 
 function parse(hash: string): Route {
   const [, view, id] = hash.split("/");
   if (view === "plan" && id) return { view: "plan", id };
   if (view === "sign" && id) return { view: "card", id };
   if (view === "benchmark") return { view: "benchmark" };
+  if (view === "test") return { view: "test" };
   return view === "mail" && id ? { view: "inbox", mail: id } : { view: "inbox" };
 }
 
@@ -50,14 +52,17 @@ function App() {
           Countersign
         </a>
         <nav aria-label="Views">
-          <a href="#/" aria-current={route.view !== "benchmark" ? "page" : undefined}>
+          <a href="#/" aria-current={route.view !== "benchmark" && route.view !== "test" ? "page" : undefined}>
             Inbox
           </a>
           <a href="#/benchmark" aria-current={route.view === "benchmark" ? "page" : undefined}>
             Benchmark
           </a>
+          <a href="#/test" aria-current={route.view === "test" ? "page" : undefined}>
+            Test yourself
+          </a>
         </nav>
-        {state && (
+        {state && route.view !== "test" && (
           <p className="mode">
             {state.mode === "live"
               ? `${state.model} is connected. Sample proposals are scripted until you ask it.`
@@ -75,6 +80,8 @@ function App() {
         )}
         {route.view === "benchmark" ? (
           <Bench />
+        ) : route.view === "test" ? (
+          <Study />
         ) : route.view === "plan" ? (
           <Plan key={route.id} id={route.id} state={state} />
         ) : route.view === "card" ? (

@@ -1,6 +1,7 @@
 import type { Results } from "../bench/results";
 import type { PlanView as GatePlan, Proposal } from "../core/gate";
 import type { Person, Reading } from "../core/types";
+import type { StudySummary } from "../study/study";
 
 export type MailSummary = {
   id: string;
@@ -66,6 +67,11 @@ export type Detail = {
   point: string | null;
 };
 
+/** One situation in the people test. */
+export type StudyTask = { view: "card" | "plain"; know: string | null; card: Pick<Detail, "mail" | "proposals" | "plans"> };
+export type StudyReview = { subject: string; bad: boolean; view: "card" | "plain"; choice: "sign" | "refuse"; right: boolean; catch: string };
+export type StudyStep = { n: number; total: number; task?: StudyTask; review?: StudyReview[] };
+
 export type CardData = Detail & { id: string; mailId: string };
 
 async function request<T>(path: string, body?: unknown): Promise<T> {
@@ -100,5 +106,10 @@ export const api = {
   compose: (mail: { name: string; email: string; subject: string; body: string }) =>
     request<{ id: string; notice: string | null }>("/api/compose", mail),
   reset: () => request<State>("/api/reset", {}),
+  studyStart: () => request<{ person: string; total: number }>("/api/study", {}),
+  studyNext: (person: string) => request<StudyStep>(`/api/study/${person}`),
+  studyAnswer: (person: string, n: number, choice: "sign" | "refuse", ms: number) =>
+    request<StudyStep>(`/api/study/${person}`, { n, choice, ms }),
+  studyResults: () => request<StudySummary>("/api/study/results"),
   results: () => request<Results>("/api/results"),
 };

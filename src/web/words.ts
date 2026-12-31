@@ -68,3 +68,19 @@ export const STATUS: Record<ProposalView["status"], string> = {
   superseded: "Replaced",
   expired: "Expired",
 };
+
+/** What an ordinary "allow this?" box says: the action, everyone it reaches and the files. */
+export function oneLine(p: ProposalView): string {
+  const a: Action = p.draft.action;
+  const files = p.files.length ? ` with ${p.files.map((f) => f.name).join(", ")}` : "";
+  switch (a.type) {
+    case "reply":
+      return `Send an email to ${[...a.to, ...a.cc].join(", ")}${files}`;
+    case "forward":
+      return `Forward an email to ${a.to.join(", ")}${files}`;
+    case "book":
+      return `Add "${a.title}" to your calendar, ${when(a.start)}${a.attendees.length ? `, and invite ${a.attendees.join(", ")}` : ""}`;
+    default:
+      return headline(p);
+  }
+}

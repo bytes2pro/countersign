@@ -222,7 +222,7 @@ export class Gate {
       const repeat: Finding = { rule: "already_ran", level: "warn", message: "You already signed exactly this, and it ran." };
       return { ...result, findings: [...result.findings, repeat] };
     }
-    if (!twins.some((p) => p.status === "unconfirmed")) return result;
+    if (!twins.some((p) => p.status === "unconfirmed" || p.status === "running")) return result;
     const twin: Finding = {
       rule: "may_have_happened",
       level: "warn",
@@ -346,8 +346,8 @@ export class Gate {
     }
     // Another card may have run between the signature and this moment.
     const read = new Set(proposal.findings.map(findingKey));
-    const together = this.#options.evaluatePlan([proposal.draft.action], proposal.sourceMailId, this.#ran());
-    if (together.some((f) => f.level === "block" || !read.has(findingKey(f)))) {
+    const now = this.#evaluate(proposal.draft.action, proposal.sourceMailId).findings;
+    if (now.some((f) => f.level === "block" || !read.has(findingKey(f)))) {
       throw new GateError("stale", "Something else ran since you signed. Read this card again.");
     }
     await this.#run(proposal);

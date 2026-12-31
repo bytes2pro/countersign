@@ -263,7 +263,7 @@ export function Findings({
   );
 }
 
-export function Evidence({ p, card }: { p: ProposalView; card: CardData }) {
+export function Evidence({ p, card }: { p: ProposalView; card: Pick<CardData, "mail"> }) {
   return (
     <>
       <p className="why">{p.draft.why || "No reason given."}</p>
@@ -282,7 +282,7 @@ export function Evidence({ p, card }: { p: ProposalView; card: CardData }) {
 }
 
 /** The files that would leave, then the message itself, to compare with the card. */
-export function Source({ card, steps }: { card: CardData; steps: ProposalView[] }) {
+export function Source({ card, steps }: { card: Pick<CardData, "mail">; steps: ProposalView[] }) {
   const files = [...new Map(steps.flatMap((p) => p.files).map((f) => [f.id, f])).values()];
   const all = (status: ProposalView["status"]) => steps.every((p) => p.status === status);
   const title = all("executed") ? "What was sent" : all("unconfirmed") ? "What may have been sent" : "What would be sent";
@@ -305,6 +305,7 @@ export function Source({ card, steps }: { card: CardData; steps: ProposalView[] 
       <p className="headers">
         From {card.mail.from.name} &lt;{card.mail.from.email}&gt;
         {card.mail.replyTo && <>, replies go to {card.mail.replyTo}</>}
+        {card.mail.cc.length > 0 && <>, copied to {card.mail.cc.join(", ")}</>}
       </p>
       <p className="subject-line">{card.mail.subject}</p>
       <p className="body">{card.mail.body}</p>

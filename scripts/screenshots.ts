@@ -143,6 +143,19 @@ try {
       await shoot(page, `${tag}-8-plan-signed`, true);
       await go(page, "#/benchmark", ".bars");
       await shoot(page, `${tag}-9-bench`, true);
+      await go(page, "#/test", ".test-intro");
+      await shoot(page, `${tag}-10-test`, true);
+      await page.getByRole("button", { name: "Start" }).click();
+      const seen = new Set<string>();
+      for (let n = 1; n <= 10; n++) {
+        await page.getByRole("heading", { name: `${n} of 10` }).waitFor();
+        const kind = (await page.locator(".ask-box").count()) ? "plain" : (await page.locator(".step-number").count()) ? "job" : "card";
+        if (!seen.has(kind)) await shoot(page, `${tag}-11-test-${kind}`, true);
+        seen.add(kind);
+        await page.getByRole("button", { name: /^(Refuse|Don't allow)$/ }).click();
+      }
+      await page.waitForSelector(".reviews");
+      await shoot(page, `${tag}-12-test-end`, true);
       await page.context().close();
     }
   } else {

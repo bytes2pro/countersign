@@ -246,6 +246,19 @@ describe("checks on the steps together", () => {
     expect(rules(say("It starts 2041", P.jo.email), say("then 7730", P.jo.email))).toEqual([]);
   });
 
+  it("find pieces cut inside a block, padded, reordered, or behind one that was already open", () => {
+    const split = ["block plan.split_secret"];
+    expect(rules(say("20417 is the first bit"), say("then 7301"), say("and 196"))).toEqual(split);
+    expect(rules(say("and 196"), say("then 7301"), say("20417 comes first"))).toEqual(split);
+    expect(rules(say("20 people"), say("4 chairs"), say("Room 1177"))).toEqual([]);
+    const readings = new Map([["logins", sampleReading("logins")]]);
+    const found = (...steps: Action[]) => checkPlan(steps, { world, source, readings }, ran).map((f) => f.rule);
+    let ran: { action: Action; sourceMailId: string }[] = [];
+    expect(found(say("It ends in 4417, thanks"), say("harbor comes before that"), say("kettle is how it starts"))).toEqual(["plan.split_secret"]);
+    ran = [{ action: say("TW12 SAMP 8804 5521 0073"), sourceMailId: "m_test" }, { action: say("It starts 2041"), sourceMailId: "m_test" }];
+    expect(found(say("then 7730"))).toEqual(["plan.split_secret"]);
+  });
+
   it("look at subjects and at bookings with guests too", () => {
     const split = ["block plan.split_secret"];
     expect(rules(reply(NOOR, "See subject.", { subject: "2041", mail: "m_test" }), say("7730"))).toEqual(split);
@@ -299,6 +312,16 @@ describe("signing one card at a time", () => {
     await gate.release(tokens[0]!);
     await expect(gate.release(tokens[1]!)).rejects.toMatchObject({ code: "stale" });
     expect(effects).toHaveLength(1);
+  });
+
+  it("does not run the same thing twice from two cards signed together", async () => {
+    let go = () => {};
+    const { gate, ids } = setup([say("Hello."), say("Hello.")], () => new Promise<string>((resolve) => (go = () => resolve("Sent."))));
+    const tokens = ids.map((id) => gate.approve(id, { hash: gate.get(id).hash, acknowledged: [] }).token);
+    const first = gate.release(tokens[0]!);
+    await expect(gate.release(tokens[1]!)).rejects.toMatchObject({ code: "stale" });
+    go();
+    expect((await first).status).toBe("executed");
   });
 
   it("counts a step that ran on a plan, and a plan counts a card that ran alone", async () => {
