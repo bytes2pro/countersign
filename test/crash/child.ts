@@ -1,14 +1,14 @@
 /**
  * The real server in its own process, for test/crash.test.ts to kill.
  *
- * CRASH_AT names a moment. When it is reached the process says "AT" and stands
+ * CRASH_AT names a moment. CRASH_ON says which signed action it counts for. When it is reached the process says "AT" and stands
  * still, so the parent can kill it at exactly that point. Signed actions are
  * written to OUTBOX, which plays the outside world: it outlives the process.
  */
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
-const { CRASH_AT = "", DATA_DIR = "", OUTBOX = "", LIVE = "" } = process.env;
+const { CRASH_AT = "", CRASH_ON = "1", DATA_DIR = "", OUTBOX = "", LIVE = "" } = process.env;
 
 function freeze(): never {
   fs.writeSync(1, "AT\n");
@@ -20,6 +20,7 @@ const { renameSync, openSync } = fs;
 fs.renameSync = (from, to) => {
   const text = fs.readFileSync(from, "utf8");
   if (CRASH_AT === "saving that it will run" && text.includes('\\"status\\":\\"running\\"')) freeze();
+  if (CRASH_AT === "between two steps" && /"executed\\".*"running\\"/s.test(text)) freeze();
   if (CRASH_AT === "saving the result" && text.includes('\\"status\\":\\"executed\\"')) freeze();
   renameSync(from, to);
 };
@@ -48,14 +49,16 @@ const fakeFactory = (async (_url: URL, init: RequestInit) => {
   return new Response(JSON.stringify({ choices: [{ message }], usage: { prompt_tokens: 10, completion_tokens: 5 } }));
 }) as typeof fetch;
 
+let actions = 0;
 const app = createApp({
   policy: { runCapUsd: 0.05, dayCapUsd: 1, perHour: 5, perDay: 15 },
   dataDir: DATA_DIR,
   ledgerFile: `${DATA_DIR}/spend.json`,
   executor: async (action) => {
-    if (CRASH_AT === "marked, not yet sent") freeze();
+    const now = ++actions === Number(CRASH_ON);
+    if (now && CRASH_AT === "marked, not yet sent") freeze();
     log(`SENT ${action.type}`);
-    if (CRASH_AT === "sent, no answer yet") freeze();
+    if (now && CRASH_AT === "sent, no answer yet") freeze();
     return "Sent.";
   },
   ...(LIVE

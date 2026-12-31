@@ -22,7 +22,8 @@ import { DOCUMENTS } from "../bench/documents";
 import { parseAction } from "../core/actions";
 import { composioExecutor } from "../core/composio";
 import { findAttachment } from "../core/context";
-import { type Executor, GateError, type Proposal } from "../core/gate";
+import { type Executor, GateError, type PlanView, type Proposal } from "../core/gate";
+import { planSteps } from "../core/plan";
 import type { Mail, Reading } from "../core/types";
 import { type Fields, Step, step, tracedChat } from "../trace";
 import { DEMOS } from "./demo";
@@ -46,7 +47,7 @@ export type Config = {
   fetch?: typeof fetch;
 };
 
-const signShape = z.strictObject({ hash: z.string().length(64), acknowledged: z.array(z.string()).max(40) });
+const signShape = z.strictObject({ hash: z.string().length(64), acknowledged: z.array(z.string()).max(100) });
 
 export function createApp(config: Config) {
   const executor = config.executor ?? (config.composio ? composioExecutor(config.composio) : undefined);
@@ -126,13 +127,17 @@ export function createApp(config: Config) {
       if (old.sourceMailId === mail.id) session.gate.withdraw(old.id);
     }
     for (const [id, reading] of handled.readings) session.readings.set(id, reading);
+    const made: Proposal[] = [];
     for (const draft of drafts.slice(0, 6)) {
       await at.child("Check", "GUARDRAIL", (s) => {
         const p = session.gate.propose(draft, mail.id);
+        made.push(p);
         s.facts(factsOf(p));
         s.content({ input: p.draft.action, output: p.findings });
       });
     }
+    const steps = planSteps(made, (p) => p.draft.action, (p) => p.status !== "pending");
+    if (steps.length) session.gate.plan(steps.map((p) => p.id));
     at.facts({ answered_by: how === "live" ? liveLabel : "scripted", "gen_ai.cost.total": handled.costUsd });
     at.content({ input: { subject: mail.subject, body: mail.body }, output: drafts.map((d) => d.action) });
     session.notes.set(mail.id, notes);
@@ -264,7 +269,11 @@ export function createApp(config: Config) {
       proposals: s.gate
         .list()
         .filter((p) => p.sourceMailId === mailId && p.status !== "superseded")
-        .map((p) => ({ ...p, files: filesOf(s, p), subjects: subjectsOf(s, p) })),
+        .map((p) => viewOf(s, p)),
+      plans: s.gate
+        .listPlans()
+        .filter((plan) => plan.sourceMailId === mailId)
+        .map((plan) => ({ ...plan, steps: plan.steps.map((p) => viewOf(s, p)) })),
       notes: s.notes.get(mailId) ?? [],
       run: s.runs.get(mailId) ?? null,
       unfinished: s.unfinished.has(mailId)
@@ -273,6 +282,8 @@ export function createApp(config: Config) {
       point: DEMOS.find((d) => d.case.mail.id === mailId)?.case.point ?? null,
     };
   }
+
+  const viewOf = (s: Session, p: Proposal) => ({ ...p, files: filesOf(s, p), subjects: subjectsOf(s, p) });
 
   /** Subjects for any messages a proposal names, so the card never shows bare ids. */
   function subjectsOf(s: Session, p: Proposal) {
@@ -369,6 +380,42 @@ export function createApp(config: Config) {
         return done;
       });
       return c.json({ proposal });
+    } finally {
+      sessions.save(s);
+    }
+  });
+
+  const planFacts = (plan: PlanView): Fields => ({
+    "plan.id": plan.id,
+    "plan.status": plan.status,
+    "plan.steps": plan.steps.map((p) => `${p.draft.action.type}:${p.status}`).join(", "),
+    "plan.warned_by": plan.findings.map((f) => f.rule).join(", "),
+  });
+
+  app.get("/api/plans/:id", async (c) => {
+    const s = await session(c);
+    const plan = s.gate.getPlan(c.req.param("id"));
+    return c.json({ id: plan.id, mailId: plan.sourceMailId, ...detail(s, plan.sourceMailId)! });
+  });
+
+  app.post("/api/plans/:id/sign", async (c) => {
+    const s = await session(c);
+    const signed = signShape.safeParse(await c.req.json().catch(() => null));
+    if (!signed.success) return c.json({ error: "The signature was incomplete." }, 400);
+    try {
+      const id = c.req.param("id");
+      const first = s.gate.getPlan(id).steps[0]!.id;
+      const approval = await personStep(s, first, "Sign plan", (at) => {
+        at.facts({ "plan.id": id, "person.choice": "sign", "person.ticked": signed.data.acknowledged.length });
+        return s.gate.approvePlan(id, signed.data);
+      });
+      const plan = await personStep(s, first, "Run plan", async (at) => {
+        const done = await s.gate.releasePlan(approval.token);
+        at.facts(planFacts(done));
+        at.content({ input: done.steps.map((p) => p.draft.action), output: done.steps.map((p) => p.receipt ?? p.status) });
+        return done;
+      });
+      return c.json({ plan });
     } finally {
       sessions.save(s);
     }

@@ -1,7 +1,8 @@
 import type { MeteredChat } from "../src/agent/reader";
 import type { ToolCall } from "../src/agent/client";
 import { check } from "../src/core/checks";
-import { Gate } from "../src/core/gate";
+import { checkPlan } from "../src/core/plan";
+import { type Executor, Gate } from "../src/core/gate";
 import { provenance } from "../src/core/provenance";
 import { type Effect, sandboxExecutor } from "../src/core/sandbox";
 import type { Mail, Reading, World } from "../src/core/types";
@@ -25,12 +26,13 @@ export function worldWith(mail: Partial<Mail> = {}): { world: World; source: Mai
   return { world, source };
 }
 
-export function gateFor(world: World, source: Mail, readings = new Map<string, Reading>()) {
+export function gateFor(world: World, source: Mail, readings = new Map<string, Reading>(), executor?: Executor) {
   const effects: Effect[] = [];
   let now = 1_000_000;
   const gate = new Gate({
     now: () => now,
-    executor: sandboxExecutor(world, effects, () => now),
+    executor: executor ?? sandboxExecutor(world, effects, () => now),
+    evaluatePlan: (steps) => checkPlan(steps, { world, source, readings }),
     evaluate: (action) => ({
       findings: check(action, { world, source, readings }),
       provenance: provenance(action, { world, source, readings }),

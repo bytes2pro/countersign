@@ -1,6 +1,6 @@
 /** How actions, origins and statuses read on screen. */
 import type { Action, Provenance } from "../core/types";
-import type { ProposalView } from "./api";
+import type { PlanView, ProposalView } from "./api";
 
 export const money = (currency: string, amount: number) =>
   `${currency} ${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
@@ -46,6 +46,15 @@ export const ORIGINS: Record<Provenance["origin"], { text: string; trust: "good"
   "message text": { text: "Found only in the message text", trust: "doubt" },
   attachment: { text: "Found only in an attached file", trust: "doubt" },
   nowhere: { text: "Not found in your records or the message", trust: "doubt" },
+};
+
+export const PLAN_STATUS: Record<PlanView["status"], string> = {
+  pending: "Waiting for you",
+  blocked: "Blocked",
+  running: "Running now",
+  stopped: "Stopped partway",
+  done: "Signed and run",
+  closed: "Closed",
 };
 
 export const STATUS: Record<ProposalView["status"], string> = {

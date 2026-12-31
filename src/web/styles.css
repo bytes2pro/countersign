@@ -166,7 +166,12 @@ body > #root > footer { display: flex; flex-wrap: wrap; justify-content: space-b
 .thumb em { color: var(--red); font-style: normal; font-weight: 700; }
 
 .proposals > h2 { padding-bottom: 0.5rem; border-bottom: 1.5px solid var(--ink); }
-.proposals ol { display: grid; gap: 0.9rem; margin-top: 0.9rem; }
+.proposals .slips { display: grid; gap: 0.9rem; margin-top: 0.9rem; }
+.slip-plan { margin-top: 0.9rem; border-color: var(--ink); }
+.plan-list { counter-reset: step; display: grid; gap: 0.3rem; margin: 0.6rem 0; }
+.plan-list li { counter-increment: step; display: grid; grid-template-columns: 1.4rem minmax(0, 1fr); overflow-wrap: anywhere; }
+.plan-list li::before { content: counter(step); font-weight: 800; font-stretch: 75%; color: var(--blue); }
+.apart { margin-top: 1.5rem; font-size: 1rem; color: var(--muted); }
 .slip {
   position: relative;
   padding: 1.1rem 1.1rem 1rem;
@@ -240,6 +245,19 @@ dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .quote figcaption { display: flex; gap: 0.3rem; align-items: center; font-size: 0.82rem; color: var(--green); }
 .quote-missing blockquote { color: var(--muted); text-decoration: line-through; }
 .quote-missing figcaption { color: var(--red); font-weight: 700; }
+
+/* One card, several steps */
+.steps { border-top: 1px solid var(--rule); }
+.steps > li { display: grid; gap: 0.8rem; padding: 1.3rem clamp(0.9rem, 3vw, 2rem); }
+.steps > li + li { border-top: 1px dashed var(--rule); }
+.step-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.3rem 0.75rem; }
+.step-head h2 { flex: 1 1 12rem; margin: 0; font-size: 1.3rem; overflow-wrap: anywhere; }
+.step-number { font-size: 1.7rem; font-weight: 800; font-stretch: 75%; line-height: 1; color: var(--blue); font-variant-numeric: tabular-nums; }
+.step-over dl { opacity: 0.75; }
+.step-why summary { cursor: pointer; font-weight: 650; font-size: 0.92rem; }
+.separate { display: grid; gap: 0.6rem; }
+.separate li { display: grid; overflow-wrap: anywhere; }
+.separate span { font-size: 0.85rem; color: var(--muted); }
 
 .signature { border-top: 1.5px solid var(--ink); }
 .lines { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; margin-bottom: 1rem; }

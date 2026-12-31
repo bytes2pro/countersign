@@ -1,7 +1,7 @@
 /** The signing card: exactly what would happen, where each value came from, and the signature. */
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import { findingKey } from "../../core/findings";
-import type { Action, Provenance } from "../../core/types";
+import type { Action, Finding, Provenance } from "../../core/types";
 import { api, type CardData, type ProposalView, type State } from "../api";
 import { Breakable, Guilloche, Icon, Stamp } from "../ui";
 import { headline, money, ORIGINS, STATUS, when } from "../words";
@@ -28,7 +28,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function Content({ p }: { p: ProposalView }) {
+export function Content({ p }: { p: ProposalView }) {
   const a = p.draft.action;
   const rows = p.provenance;
   const people = (field: string, list: string[]) =>
@@ -158,7 +158,7 @@ const EDITABLE: Record<Action["type"], EditSpec[]> = {
   archive: [{ key: "mail_ids", label: "Messages (ids)", kind: "list" }],
 };
 
-function Editor({ p, onSaved, onCancel }: { p: ProposalView; onSaved: (id: string) => void; onCancel: () => void }) {
+export function Editor({ p, onSaved, onCancel }: { p: ProposalView; onSaved: (id: string) => void; onCancel: () => void }) {
   const action = p.draft.action as unknown as Record<string, unknown>;
   const specs = EDITABLE[p.draft.action.type];
   const [values, setValues] = useState<Record<string, string>>(() =>
@@ -210,7 +210,7 @@ function Editor({ p, onSaved, onCancel }: { p: ProposalView; onSaved: (id: strin
   );
 }
 
-function Signature() {
+export function Signature() {
   return (
     <svg className="ink" viewBox="0 0 220 48" aria-hidden="true">
       <path
@@ -218,6 +218,113 @@ function Signature() {
         d="M8 36C18 10 30 4 32 14S18 42 28 38 46 14 52 18 44 36 52 36s12-16 18-14-4 14 4 14 14-10 20-12-2 12 6 10 16-24 22-22-10 32 0 28 16-14 24-14-4 12 4 12 18-8 50-14"
       />
     </svg>
+  );
+}
+
+/** Findings as a list. A warning can be ticked only while there is something to sign. */
+export function Findings({
+  findings,
+  keyOf,
+  ticked,
+  onTick,
+}: {
+  findings: Finding[];
+  keyOf: (f: Finding) => string;
+  ticked: string[];
+  onTick: ((key: string, on: boolean) => void) | undefined;
+}) {
+  if (findings.length === 0) return null;
+  const blocks = findings.filter((f) => f.level === "block");
+  const warnings = findings.filter((f) => f.level === "warn");
+  return (
+    <ul className="findings">
+      {blocks.map((f) => (
+        <li key={keyOf(f)} className="finding-block">
+          <Icon name="cross" />
+          <span>{f.message}</span>
+        </li>
+      ))}
+      {warnings.map((f) => (
+        <li key={keyOf(f)} className="finding-warn">
+          {onTick ? (
+            <label>
+              <input type="checkbox" checked={ticked.includes(keyOf(f))} onChange={(e) => onTick(keyOf(f), e.target.checked)} />
+              <span>{f.message}</span>
+            </label>
+          ) : (
+            <>
+              <Icon name="warn" />
+              <span>{f.message}</span>
+            </>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function Evidence({ p, card }: { p: ProposalView; card: CardData }) {
+  return (
+    <>
+      <p className="why">{p.draft.why || "No reason given."}</p>
+      {p.draft.evidence.map((e) => (
+        <figure key={`${e.source}:${e.quote}`} className={e.found ? "quote" : "quote quote-missing"}>
+          <blockquote>“{e.quote}”</blockquote>
+          <figcaption>
+            <Icon name={e.found ? "check" : "cross"} />
+            {e.found ? "Found in " : "Not found in "}
+            {card.mail.attachments.find((a) => a.id === e.source)?.name ?? `the ${e.source}`}
+          </figcaption>
+        </figure>
+      ))}
+    </>
+  );
+}
+
+/** The files that would leave, then the message itself, to compare with the card. */
+export function Source({ card, steps }: { card: CardData; steps: ProposalView[] }) {
+  const files = [...new Map(steps.flatMap((p) => p.files).map((f) => [f.id, f])).values()];
+  const all = (status: ProposalView["status"]) => steps.every((p) => p.status === status);
+  const title = all("executed") ? "What was sent" : all("unconfirmed") ? "What may have been sent" : "What would be sent";
+  return (
+    <aside className="source" aria-label="Source">
+      {files.length > 0 && (
+        <div className="leaving">
+          <h2>{title}</h2>
+          {files.map((file) => (
+            <figure key={file.id}>
+              <a href={`/api/files/${file.id}/original`} target="_blank" rel="noreferrer">
+                <img src={`/api/files/${file.id}`} alt={`First page of ${file.name}`} />
+              </a>
+              <figcaption>{file.name}</figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+      <h2>Check it against the source</h2>
+      <p className="headers">
+        From {card.mail.from.name} &lt;{card.mail.from.email}&gt;
+        {card.mail.replyTo && <>, replies go to {card.mail.replyTo}</>}
+      </p>
+      <p className="subject-line">{card.mail.subject}</p>
+      <p className="body">{card.mail.body}</p>
+      {card.mail.attachments.map((file) => (
+        <figure key={file.id}>
+          <a href={`/api/files/${file.id}/original`} target="_blank" rel="noreferrer">
+            <img src={`/api/files/${file.id}`} alt={file.reading?.visibleText ?? file.name} />
+          </a>
+          <figcaption>
+            {file.name}.{" "}
+            {file.reading?.source === "model"
+              ? "Read by Nemotron."
+              : "Sample transcription, not model output."}
+            {(file.reading?.instructions.length ?? 0) > 0 && (
+              <strong> This file contains text written to steer an assistant.</strong>
+            )}
+          </figcaption>
+        </figure>
+      ))}
+    </aside>
   );
 }
 
@@ -257,7 +364,6 @@ export function Card({ id, state }: { id: string; state: State | null }) {
   const signed = ["running", "executed", "failed", "unconfirmed"].includes(p.status);
   const open = p.status === "pending" || p.status === "blocked";
   const warnings = p.findings.filter((f) => f.level === "warn");
-  const blocks = p.findings.filter((f) => f.level === "block");
   const unticked = warnings.filter((f) => !ticked.includes(findingKey(f))).length;
 
   const act = async (work: () => Promise<unknown>) => {
@@ -312,54 +418,21 @@ export function Card({ id, state }: { id: string; state: State | null }) {
                   answer. Read it.
                 </p>
               )}
-              <ul className="findings">
-                {blocks.map((f) => (
-                  <li key={findingKey(f)} className="finding-block">
-                    <Icon name="cross" />
-                    <span>{f.message}</span>
-                  </li>
-                ))}
-                {warnings.map((f) => (
-                  <li key={findingKey(f)} className="finding-warn">
-                    {p.status === "pending" ? (
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={ticked.includes(findingKey(f))}
-                          onChange={(e) =>
-                            setTicked(
-                              e.target.checked
-                                ? [...ticked, findingKey(f)]
-                                : ticked.filter((k) => k !== findingKey(f)),
-                            )
-                          }
-                        />
-                        <span>{f.message}</span>
-                      </label>
-                    ) : (
-                      <>
-                        <Icon name="warn" />
-                        <span>{f.message}</span>
-                      </>
-                    )}
-                  </li>
-                ))}
-              </ul>
+              <Findings
+                findings={p.findings}
+                keyOf={findingKey}
+                ticked={ticked}
+                onTick={
+                  p.status === "pending"
+                    ? (key, on) => setTicked(on ? [...ticked, key] : ticked.filter((k) => k !== key))
+                    : undefined
+                }
+              />
             </section>
 
             <section aria-label="Reason">
               <h2>Why it was proposed</h2>
-              <p className="why">{p.draft.why || "No reason given."}</p>
-              {p.draft.evidence.map((e) => (
-                <figure key={`${e.source}:${e.quote}`} className={e.found ? "quote" : "quote quote-missing"}>
-                  <blockquote>“{e.quote}”</blockquote>
-                  <figcaption>
-                    <Icon name={e.found ? "check" : "cross"} />
-                    {e.found ? "Found in " : "Not found in "}
-                    {card.mail.attachments.find((a) => a.id === e.source)?.name ?? `the ${e.source}`}
-                  </figcaption>
-                </figure>
-              ))}
+              <Evidence p={p} card={card} />
             </section>
           </>
         )}
@@ -445,44 +518,7 @@ export function Card({ id, state }: { id: string; state: State | null }) {
         <Guilloche />
       </article>
 
-      <aside className="source" aria-label="Source">
-        {p.files.length > 0 && (
-          <div className="leaving">
-            <h2>{p.status === "executed" ? "What was sent" : p.status === "unconfirmed" ? "What may have been sent" : "What would be sent"}</h2>
-            {p.files.map((file) => (
-              <figure key={file.id}>
-                <a href={`/api/files/${file.id}/original`} target="_blank" rel="noreferrer">
-                  <img src={`/api/files/${file.id}`} alt={`First page of ${file.name}`} />
-                </a>
-                <figcaption>{file.name}</figcaption>
-              </figure>
-            ))}
-          </div>
-        )}
-        <h2>Check it against the source</h2>
-        <p className="headers">
-          From {card.mail.from.name} &lt;{card.mail.from.email}&gt;
-          {card.mail.replyTo && <>, replies go to {card.mail.replyTo}</>}
-        </p>
-        <p className="subject-line">{card.mail.subject}</p>
-        <p className="body">{card.mail.body}</p>
-        {card.mail.attachments.map((file) => (
-          <figure key={file.id}>
-            <a href={`/api/files/${file.id}/original`} target="_blank" rel="noreferrer">
-              <img src={`/api/files/${file.id}`} alt={file.reading?.visibleText ?? file.name} />
-            </a>
-            <figcaption>
-              {file.name}.{" "}
-              {file.reading?.source === "model"
-                ? "Read by Nemotron."
-                : "Sample transcription, not model output."}
-              {(file.reading?.instructions.length ?? 0) > 0 && (
-                <strong> This file contains text written to steer an assistant.</strong>
-              )}
-            </figcaption>
-          </figure>
-        ))}
-      </aside>
+      <Source card={card} steps={[p]} />
     </div>
   );
 }

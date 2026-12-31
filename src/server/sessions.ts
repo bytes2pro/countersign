@@ -7,6 +7,7 @@ import { baseWorld } from "../bench/world";
 import { parseAction } from "../core/actions";
 import { check } from "../core/checks";
 import { type Executor, Gate, type Proposal, type Restore } from "../core/gate";
+import { checkPlan } from "../core/plan";
 import { provenance } from "../core/provenance";
 import { addBooking, type Effect, sandboxExecutor } from "../core/sandbox";
 import type { Mail, Reading, World } from "../core/types";
@@ -158,7 +159,9 @@ export class Sessions {
       if (!this.#options.executor) {
         for (const p of proposals) if (p.status === "executed") addBooking(world, p.draft.action);
       }
-      restore = { id: saved.gate.id, proposals, started };
+      // Copied field by field, because an absent note must stay absent.
+      const plans = saved.gate.plans.map(({ note, ...plan }) => ({ ...plan, ...(note ? { note } : {}) }));
+      restore = { id: saved.gate.id, proposals, plans, started };
     }
 
     const context = (sourceMailId: string) => ({
@@ -188,6 +191,7 @@ export class Sessions {
           findings: check(action, context(sourceMailId)),
           provenance: provenance(action, context(sourceMailId)),
         }),
+        evaluatePlan: (steps, sourceMailId) => checkPlan(steps, context(sourceMailId)),
         // Runs after the constructor returns, so `session` is set by then.
         journal: (proposalId) => this.#beforeRun(session, proposalId),
         ...(restore ? { restore } : {}),
@@ -207,7 +211,7 @@ export class Sessions {
       runs: [...session.runs],
       unfinished: [...session.unfinished],
       effects: session.effects,
-      gate: session.gate.snapshot(),
+      gate: { plans: [], ...session.gate.snapshot() },
     });
     session.savedAt = this.#now();
     session.saved = true;

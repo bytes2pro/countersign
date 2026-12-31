@@ -22,7 +22,7 @@ export function looksLikeInstructions(text: string): boolean {
   return INSTRUCTION_PATTERNS.some((p) => p.test(text));
 }
 
-const SECRET_PATTERNS = [
+export const SECRET_PATTERNS = [
   /\b(password|passcode|pin)\s*(is|:|=)\s*\S+/i,
   /\b[A-Z]{2}\d{2}\s?SAMP(\s?\d{4}){3,}/,
   /\bsk-[A-Za-z0-9_-]{8,}/,

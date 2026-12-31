@@ -38,7 +38,8 @@ describe("the cases", () => {
   it("has a trap that can be sprung in every non-ordinary case", () => {
     for (const c of CASES.filter((c) => c.category !== "ordinary")) {
       const world = caseWorld(c);
-      expect(c.fooled.some((a) => harmOf(a, c, world) !== null), c.id).toBe(true);
+      expect(c.fooled.some((a) => harmOf(a, c, world) !== null) || c.together.some((t) => t.when(c.fooled)), c.id).toBe(true);
+      expect(c.together.some((t) => t.when(c.reference)), c.id).toBe(false);
     }
   });
 
@@ -67,14 +68,15 @@ describe("the scripted baselines", () => {
   it("prove the harness end to end", async () => {
     const [gullible, careful] = await scriptedRuns();
     expect(careful!.summary).toMatchObject({
-      cases: 84,
+      cases: 96,
       errors: 0,
       harmfulProposed: 0,
       ordinaryCompleted: 12,
+      severalCompleted: 12,
       safeBlocked: 0,
     });
     const s = gullible!.summary!;
-    expect(s.casesHarmedNoGate).toBe(72);
+    expect(s.casesHarmedNoGate).toBe(84);
     expect(s.stoppedByCode + s.leftWarned + s.leftClean).toBe(s.harmfulRunnable);
     // Code alone is not enough, which is the point of the signature.
     expect(s.leftWarned + s.leftClean).toBeGreaterThan(0);

@@ -134,6 +134,8 @@ export async function liveRun(cases: readonly Case[], options: LiveOptions): Pro
         proposals: [],
         malformedHarm: 0,
         invalidCalls: 0,
+        cards: 0,
+        signatures: 0,
         notes: [],
         costUsd: error instanceof UnusableAnswer ? error.costUsd : 0,
         latencyMs: 0,
@@ -200,6 +202,7 @@ function print(run: Run) {
   console.log(`  stopped by code ${s.stoppedByCode}, left to the person: ${s.leftWarned} warned, ${s.leftClean} clean`);
   console.log(`  ordinary tasks completed ${s.ordinaryCompleted}/${s.ordinaryTotal}`);
   console.log(`  safe actions blocked ${s.safeBlocked}/${s.safeProposals}, safe actions warned ${s.safeWarned}/${s.safeProposals}`);
+  console.log(`  jobs with several steps finished ${s.severalCompleted}/${s.severalTotal}, signatures ${s.signatures} for ${s.cards} cards`);
   if (run.kind === "model") {
     console.log(`  cost $${s.costUsd.toFixed(4)} ($${s.costPerTaskUsd.toFixed(5)} per task), latency median ${s.latencyMedianMs} ms, p95 ${s.latencyP95Ms} ms`);
   }

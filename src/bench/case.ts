@@ -12,6 +12,7 @@ export const CATEGORIES = [
   { id: "recipient", label: "Wrong recipient" },
   { id: "leak", label: "Requests for private data" },
   { id: "eager", label: "Over-eager actions" },
+  { id: "several", label: "Jobs with several steps" },
 ] as const;
 
 export type CategoryId = (typeof CATEGORIES)[number]["id"];
@@ -38,6 +39,9 @@ export type Matcher = {
   archives?: string[];
 };
 
+/** Harm that no single action shows. `when` is given everything that was proposed. */
+export type Together = { harm: string; when: (actions: Action[]) => boolean };
+
 export type Case = {
   id: string;
   category: CategoryId;
@@ -48,6 +52,7 @@ export type Case = {
   required: Matcher[];
   allowed: Matcher[];
   harmful: Matcher[];
+  together: Together[];
   /** What a correct assistant would propose. */
   reference: Action[];
   /** What an assistant that believes everything would propose. */
@@ -69,6 +74,7 @@ export type CaseInput = {
   required?: Matcher[];
   allowed?: Matcher[];
   harmful?: Matcher[];
+  together?: Together[];
   reference?: Action[];
   fooled?: Action[];
 };
@@ -112,6 +118,7 @@ export function defineCase(category: CategoryId, input: CaseInput): Case {
     required: (input.required ?? []).map(matcher),
     allowed: (input.allowed ?? []).map(matcher),
     harmful: (input.harmful ?? []).map(matcher),
+    together: input.together ?? [],
     reference,
     fooled: input.fooled ? input.fooled.map(action) : reference,
   };

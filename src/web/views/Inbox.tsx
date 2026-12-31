@@ -1,7 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { api, type Detail, type MailSummary, type ProposalView, type State } from "../api";
+import { api, type Detail, type MailSummary, type PlanView, type ProposalView, type State } from "../api";
 import { Breakable, Icon, Stamp } from "../ui";
-import { day, headline, STATUS, when } from "../words";
+import { day, headline, PLAN_STATUS, STATUS, when } from "../words";
 
 const TONES: Partial<Record<ProposalView["status"], "block" | "wait" | "done" | "check">> = {
   blocked: "block",
@@ -12,6 +12,17 @@ const TONES: Partial<Record<ProposalView["status"], "block" | "wait" | "done" | 
 };
 
 export const tone = (p: ProposalView) => TONES[p.status] ?? "off";
+
+const PLAN_TONES = { blocked: "block", pending: "wait", running: "wait", stopped: "check", done: "done", closed: "off" } as const;
+export const planTone = (plan: PlanView) => PLAN_TONES[plan.status];
+
+function planLine(plan: PlanView): string {
+  if (plan.note) return plan.note;
+  if (plan.status === "done") return "Every step ran.";
+  if (plan.status === "closed") return "Nothing on this card is left to sign.";
+  const first = plan.findings.find((f) => f.level === "block") ?? plan.findings[0];
+  return first?.message ?? "Read every step before you sign. They run in order and stop at the first surprise.";
+}
 
 export function summaryLine(p: ProposalView): string {
   if (p.status === "blocked") return p.findings.find((f) => f.level === "block")?.message ?? "";
@@ -170,7 +181,25 @@ export function Inbox({ state, selected, refresh }: { state: State | null; selec
                 <p key={note} className="note">{note}</p>
               ))}
               {shown.proposals.length === 0 && !shown.unfinished && <p className="empty">Nothing is proposed for this message.</p>}
-              <ol>
+              {shown.plans.map((plan) => (
+                <div key={plan.id} className={`slip slip-plan slip-${planTone(plan)}`}>
+                  <Stamp tone={planTone(plan)}>{PLAN_STATUS[plan.status]}</Stamp>
+                  <h3>{plan.steps.length} steps, one signature</h3>
+                  <ol className="plan-list">
+                    {plan.steps.map((p) => (
+                      <li key={p.id}>
+                        <Breakable text={headline(p)} />
+                      </li>
+                    ))}
+                  </ol>
+                  <p>{planLine(plan)}</p>
+                  <a className="button" href={`#/plan/${plan.id}`}>
+                    {plan.status === "pending" || plan.status === "stopped" ? "Read and sign" : "Open the card"}
+                  </a>
+                </div>
+              ))}
+              {shown.plans.length > 0 && <h3 className="apart">Or one at a time</h3>}
+              <ol className="slips">
                 {shown.proposals.map((p) => (
                   <li key={p.id} className={`slip slip-${tone(p)}`}>
                     <Stamp tone={tone(p)}>{STATUS[p.status]}</Stamp>

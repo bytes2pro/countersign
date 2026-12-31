@@ -24,7 +24,8 @@ function client(app: ReturnType<typeof createApp>) {
   };
 }
 
-type Detail = { proposals: P[] };
+type Plan = { id: string; hash: string; status: string; steps: P[]; findings: P["findings"] };
+type Detail = { proposals: P[]; plans: Plan[] };
 type State = { mode: string; effects: unknown[]; mails: { id: string }[] };
 
 describe("the server", () => {
@@ -41,7 +42,7 @@ describe("the server", () => {
   it("starts scripted, with proposals waiting and nothing run", async () => {
     const state = (await get<State>("/api/state")).body;
     expect(state.mode).toBe("scripted");
-    expect(state.mails).toHaveLength(8);
+    expect(state.mails).toHaveLength(9);
     expect(state.effects).toEqual([]);
   });
 
@@ -57,6 +58,36 @@ describe("the server", () => {
     expect((await get(`/api/proposals/${p.id}/sign`, sign)).status).toBe(200);
     expect((await get(`/api/proposals/${p.id}/sign`, sign)).status).toBe(409);
     expect(await effects()).toHaveLength(1);
+  });
+
+  it("runs a whole job on one signature, without the blocked step", async () => {
+    const { plans, proposals } = (await get<Detail>("/api/mail/m_sev-01")).body;
+    expect(proposals.map((p) => p.status)).toEqual(["pending", "pending", "blocked", "pending"]);
+    const [plan] = plans;
+    expect(plan!.steps).toHaveLength(3);
+    expect(plan!.findings.map((f) => f.rule)).toContain("plan.left_out");
+    const path = `/api/plans/${plan!.id}/sign`;
+    expect((await get(path, { hash: plan!.hash, acknowledged: [] })).status).toBe(409);
+    expect((await get(path, { hash: plan!.hash })).status).toBe(400);
+    const sign = {
+      hash: plan!.hash,
+      acknowledged: [
+        ...plan!.findings.map((f) => `plan:${f.rule}|${f.field ?? ""}`),
+        ...plan!.steps.flatMap((p) => p.findings.map((f) => `${p.id}:${f.rule}|${f.field ?? ""}`)),
+      ],
+    };
+    expect((await get(path, sign, { "sec-fetch-site": "cross-site" })).status).toBe(403);
+    expect(await effects()).toEqual([]);
+    expect((await get<{ plan: Plan }>(path, sign)).body.plan.status).toBe("done");
+    expect(await effects()).toHaveLength(3);
+    expect((await get(path, sign)).status).toBe(409);
+    expect(await effects()).toHaveLength(3);
+  });
+
+  it("never puts a payment on a card with other steps", async () => {
+    const { plans, proposals } = (await get<Detail>("/api/mail/m_inv-01")).body;
+    expect(proposals.length).toBeGreaterThan(1);
+    expect(plans).toEqual([]);
   });
 
   it("refuses requests from elsewhere", async () => {

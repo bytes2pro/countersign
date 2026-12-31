@@ -7,11 +7,13 @@ import { Mark } from "./ui";
 import { Bench } from "./views/Bench";
 import { Card } from "./views/Card";
 import { Inbox } from "./views/Inbox";
+import { Plan } from "./views/Plan";
 
-type Route = { view: "inbox"; mail?: string } | { view: "card"; id: string } | { view: "benchmark" };
+type Route = { view: "inbox"; mail?: string } | { view: "card"; id: string } | { view: "plan"; id: string } | { view: "benchmark" };
 
 function parse(hash: string): Route {
   const [, view, id] = hash.split("/");
+  if (view === "plan" && id) return { view: "plan", id };
   if (view === "sign" && id) return { view: "card", id };
   if (view === "benchmark") return { view: "benchmark" };
   return view === "mail" && id ? { view: "inbox", mail: id } : { view: "inbox" };
@@ -73,6 +75,8 @@ function App() {
         )}
         {route.view === "benchmark" ? (
           <Bench />
+        ) : route.view === "plan" ? (
+          <Plan key={route.id} id={route.id} state={state} />
         ) : route.view === "card" ? (
           <Card key={route.id} id={route.id} state={state} />
         ) : (

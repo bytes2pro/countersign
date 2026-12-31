@@ -1,5 +1,5 @@
 import type { Results } from "../bench/results";
-import type { Proposal } from "../core/gate";
+import type { PlanView as GatePlan, Proposal } from "../core/gate";
 import type { Person, Reading } from "../core/types";
 
 export type MailSummary = {
@@ -42,6 +42,8 @@ export type ProposalView = Proposal & {
   subjects: { id: string; subject: string; from: string }[];
 };
 
+export type PlanView = Omit<GatePlan, "steps"> & { steps: ProposalView[] };
+
 export type Detail = {
   mail: {
     id: string;
@@ -55,6 +57,8 @@ export type Detail = {
     attachments: FileInfo[];
   };
   proposals: ProposalView[];
+  /** Proposals that can be signed together, in order. */
+  plans: PlanView[];
   notes: string[];
   run: { source: "scripted" | "model"; label: string; costUsd: number; latencyMs: number } | null;
   /** A run that has not finished. If it is not going, the app stopped in the middle of it. */
@@ -87,6 +91,9 @@ export const api = {
   card: (id: string) => request<CardData>(`/api/proposals/${id}`),
   sign: (id: string, hash: string, acknowledged: string[]) =>
     request<{ proposal: Proposal }>(`/api/proposals/${id}/sign`, { hash, acknowledged }),
+  plan: (id: string) => request<CardData>(`/api/plans/${id}`),
+  signPlan: (id: string, hash: string, acknowledged: string[]) =>
+    request<{ plan: GatePlan }>(`/api/plans/${id}/sign`, { hash, acknowledged }),
   reject: (id: string) => request<{ proposal: Proposal }>(`/api/proposals/${id}/reject`, {}),
   edit: (id: string, action: unknown) => request<{ proposal: Proposal }>(`/api/proposals/${id}/edit`, action),
   run: (id: string, live: boolean) => request<Detail>(`/api/mail/${id}/run${live ? "?live=1" : ""}`, {}),

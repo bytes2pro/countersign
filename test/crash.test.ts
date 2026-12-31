@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { CardData, Detail, ProposalView, State } from "../src/web/api";
+import { planFindingKey, stepFindingKey } from "../src/core/findings";
+import type { CardData, Detail, PlanView, ProposalView, State } from "../src/web/api";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const running = new Set<ChildProcess>();
@@ -83,6 +84,15 @@ const sign = (server: Server, cookie: string, p: ProposalView) =>
     acknowledged: p.findings.map((f) => `${f.rule}|${f.field ?? ""}`),
   });
 
+const signPlan = (server: Server, cookie: string, plan: PlanView) =>
+  server.call<{ plan?: PlanView }>(`/api/plans/${plan.id}/sign`, cookie, {
+    hash: plan.hash,
+    acknowledged: [
+      ...plan.findings.map(planFindingKey),
+      ...plan.steps.filter((p) => p.status === "pending").flatMap((p) => p.findings.map((f) => stepFindingKey(p.id, f))),
+    ],
+  });
+
 function files(folder: string): string[] {
   return readdirSync(folder, { withFileTypes: true }).flatMap((e) =>
     e.isDirectory() ? files(join(folder, e.name)) : [join(folder, e.name)],
@@ -125,6 +135,33 @@ describe("a server killed with SIGKILL", { timeout: 40_000 }, () => {
       const twin = redone.find((x) => x.id !== p.id && JSON.stringify(x.draft.action) === JSON.stringify(p.draft.action))!;
       expect(twin.findings.map((f) => f.rule)).toContain("may_have_happened");
     }
+  });
+
+  it.each([
+    { at: "between two steps", on: "0", sent: 1, after: ["unconfirmed", "pending", "pending"] },
+    { at: "marked, not yet sent", on: "2", sent: 1, after: ["executed", "unconfirmed", "pending"] },
+    { at: "sent, no answer yet", on: "2", sent: 2, after: ["executed", "unconfirmed", "pending"] },
+  ])("in the middle of a job, $at: never repeats a step and asks again for the rest", async ({ at, on, sent, after }) => {
+    const first = await start({ CRASH_AT: at, CRASH_ON: on });
+    const cookie = (await first.call("/api/state", "")).cookie!;
+    const plan = (await mail(first, cookie, "m_sev-01")).plans[0]!;
+    expect(plan.steps).toHaveLength(3);
+    void signPlan(first, cookie, plan).catch(() => {});
+    await first.stuck();
+    await first.kill();
+    expect(lines("SENT")).toBe(sent);
+
+    const second = await start();
+    const back = (await mail(second, cookie, "m_sev-01")).plans[0]!;
+    expect(back.steps.map((p) => p.status)).toEqual(after);
+    expect(back).toMatchObject({ id: plan.id, status: "stopped" });
+    expect(lines("SENT")).toBe(sent);
+    expect((await signPlan(second, cookie, plan)).status).toBe(409);
+    const rest = after.filter((s) => s === "pending").length;
+    expect((await signPlan(second, cookie, back)).body.plan?.status).toBe("closed");
+    expect(lines("SENT")).toBe(sent + rest);
+    expect((await signPlan(second, cookie, back)).status).toBe(409);
+    expect(lines("SENT")).toBe(sent + rest);
   });
 
   it("after the result is saved: keeps the result", async () => {

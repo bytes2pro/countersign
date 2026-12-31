@@ -12,11 +12,13 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { join } from "node:path";
 import { z } from "zod";
 import { AlreadyStarted, MAX_PROPOSALS, STATUSES } from "../core/gate";
+import { MAX_STEPS } from "../core/plan";
 import { createPrivate, syncFolder, writeAtomic } from "../core/files";
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const NAME = /^[0-9a-f]{64}$/;
 const PROPOSAL_ID = /^p_[A-Za-z0-9_-]{12}$/;
+const PLAN_ID = /^s_[A-Za-z0-9_-]{12}$/;
 
 const time = z.number().int().nonnegative();
 const how = z.enum(["live", "scripted"]);
@@ -53,6 +55,13 @@ const proposal = z.strictObject({
   receipt: z.string().optional(),
 });
 
+const plan = z.strictObject({
+  id: z.string().regex(PLAN_ID),
+  sourceMailId: z.string(),
+  steps: z.array(z.string().regex(PROPOSAL_ID)).min(1).max(MAX_STEPS),
+  note: z.string().max(400).optional(),
+});
+
 /** Only what a visitor added. The contacts, payee file and samples come from the code, never from here. */
 export const savedSession = z.strictObject({
   version: z.literal(1),
@@ -84,7 +93,11 @@ export const savedSession = z.strictObject({
   /** Runs that had started and not finished when this was saved. */
   unfinished: z.array(z.tuple([z.string(), how])),
   effects: z.array(z.strictObject({ at: time, kind: z.string(), summary: z.string() })),
-  gate: z.strictObject({ id: z.string().regex(/^[0-9a-f]{32}$/), proposals: z.array(proposal).max(MAX_PROPOSALS) }),
+  gate: z.strictObject({
+    id: z.string().regex(/^[0-9a-f]{32}$/),
+    proposals: z.array(proposal).max(MAX_PROPOSALS),
+    plans: z.array(plan).max(MAX_PROPOSALS).default([]),
+  }),
 });
 
 export type SavedSession = z.infer<typeof savedSession>;

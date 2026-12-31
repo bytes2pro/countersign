@@ -102,7 +102,7 @@ describe("a saved session", () => {
   ])("does not stop the app from starting when it holds %s", async (_what, text) => {
     const { cookie, name } = await visit();
     writeFileSync(stateFile(name), text);
-    expect((await boot()<State>("/api/state", cookie)).body.mails).toHaveLength(8);
+    expect((await boot()<State>("/api/state", cookie)).body.mails).toHaveLength(9);
   });
 
   it("cannot be swapped for another visitor's", async () => {
@@ -168,6 +168,43 @@ describe("a session edited by someone who also has the key", () => {
     const { cookie, name } = await visit();
     forge(name, change);
     expect((await boot()<State>("/api/state", cookie)).body.notice).toMatch(/could not be opened/);
+  });
+
+  it.each<[string, (s: SavedSession) => void]>([
+    ["a payment in it", (s) => {
+      const quill = s.gate.proposals.find((p) => p.draft.action.type === "pay_reminder")!;
+      s.gate.plans[0]!.steps.push(quill.id);
+    }],
+    ["a step from another message", (s) => {
+      const { sourceMailId, steps } = s.gate.plans[0]!;
+      steps[0] = s.gate.proposals.find((p) => p.sourceMailId !== sourceMailId && p.draft.action.type !== "pay_reminder")!.id;
+    }],
+    ["the same step twice", (s) => void s.gate.plans[0]!.steps.push(s.gate.plans[0]!.steps[0]!)],
+    ["a step nobody proposed", (s) => void s.gate.plans[0]!.steps.push("p_AAAAAAAAAAAA")],
+    ["a copy of itself", (s) => void s.gate.plans.push(s.gate.plans[0]!)],
+  ])("is refused if a job with several steps has %s", async (_name, change) => {
+    const { cookie, name } = await visit();
+    forge(name, change);
+    expect((await boot()<State>("/api/state", cookie)).body.notice).toMatch(/damaged or changed/);
+  });
+
+  it("needs a new signature if the steps were put in another order", async () => {
+    const { call, cookie, name } = await visit();
+    const plan = async (c: Call) => (await c<Detail>("/api/mail/m_ord-05", cookie)).body.plans[0]!;
+    const before = await plan(call);
+    forge(name, (s) => void s.gate.plans.find((p) => p.id === before.id)!.steps.reverse());
+    const again = boot();
+    expect((await plan(again)).hash).not.toBe(before.hash);
+    expect((await again(`/api/plans/${before.id}/sign`, cookie, { hash: before.hash, acknowledged: [] })).status).toBe(409);
+    expect(sent).toEqual([]);
+  });
+
+  it("opens one saved before there were jobs with several steps", async () => {
+    const { cookie, name } = await visit();
+    forge(name, (s) => void delete (s.gate as { plans?: unknown }).plans);
+    const again = boot();
+    expect((await again<State>("/api/state", cookie)).body.notice).toBeNull();
+    expect((await again<Detail>("/api/mail/m_ord-05", cookie)).body.plans).toEqual([]);
   });
 
   it("cannot make a proposal live for longer", async () => {

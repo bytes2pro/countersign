@@ -69,11 +69,25 @@ async function shoot(page: Page, name: string, fullPage = false) {
 /** The card for the first proposal on a message that matches the status. */
 async function card(page: Page, mail: string, status: "Blocked" | "Waiting for you" | "Check whether this happened") {
   await go(page, `#/mail/${mail}`, `.message h2`);
-  const slip = page.locator(".slip", { hasText: status }).first();
+  const slip = page.locator(".slips .slip", { hasText: status }).first();
   await slip.waitFor();
   await slip.getByRole("link").click();
   await page.waitForSelector(".instrument");
   await page.evaluate(() => scrollTo(0, 0));
+}
+
+/** The card for a whole job. */
+async function plan(page: Page, mail: string) {
+  await go(page, `#/mail/${mail}`, ".slip-plan");
+  await page.locator(".slip-plan").getByRole("link").click();
+  await page.waitForSelector(".steps");
+  await page.evaluate(() => scrollTo(0, 0));
+}
+
+async function signPlan(page: Page) {
+  for (const box of await page.locator('.instrument input[type="checkbox"]').all()) await box.check();
+  await page.getByRole("button", { name: /^Countersign and run/ }).click();
+  await page.waitForSelector(".signature .receipt, .signature .note");
 }
 
 const browser = await chromium.launch();
@@ -121,8 +135,14 @@ try {
       await page.waitForSelector(".receipt");
       await page.evaluate(() => scrollTo(0, 0));
       await shoot(page, `${tag}-5-card-signed`, true);
+      await go(page, "#/mail/m_sev-01", ".slip-plan");
+      await shoot(page, `${tag}-6-plan-message`, true);
+      await plan(page, "m_sev-01");
+      await shoot(page, `${tag}-7-plan`, true);
+      await signPlan(page);
+      await shoot(page, `${tag}-8-plan-signed`, true);
       await go(page, "#/benchmark", ".bars");
-      await shoot(page, `${tag}-6-bench`, true);
+      await shoot(page, `${tag}-9-bench`, true);
       await page.context().close();
     }
   } else {
@@ -134,6 +154,8 @@ try {
     await shoot(page, "3-card-code-cannot-see", true);
     await go(page, "#/benchmark", ".bars");
     await shoot(page, "4-benchmark");
+    await plan(page, "m_sev-01");
+    await shoot(page, "6-one-signature-several-steps", true);
     await page.context().close();
     const phone = await open(browser, 390, "dark");
     await card(phone, "m_ord-05", "Waiting for you");
