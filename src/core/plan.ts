@@ -2,10 +2,10 @@
  * Checks on several steps taken together. Each step has already been checked
  * alone, so these look only for what goes wrong in combination.
  */
-import { recipients } from "./actions";
+import { attachmentsOf } from "./actions";
 import { canonical } from "./canonical";
-import { SECRET_PATTERNS } from "./checks";
-import { type CheckContext, domainOf, findAttachment } from "./context";
+import { type CheckContext, domainOf } from "./context";
+import { bodyOf, outgoingText, outsidersOf, revealsSecret } from "./secrets";
 import type { Action, Finding } from "./types";
 
 /** A long list is a list nobody reads. */
@@ -23,61 +23,75 @@ export function planSteps<T>(items: readonly T[], action: (item: T) => Action, b
   return steps.length > 1 ? steps : [];
 }
 
-const filesIn = (action: Action) =>
-  action.type === "reply" || action.type === "forward" ? action.attachment_ids : [];
+/** An action that ran, or may have run, before the ones now waiting. */
+export type Ran = { action: Action; sourceMailId: string };
 
-export function checkPlan(steps: readonly Action[], ctx: CheckContext): Finding[] {
+/**
+ * `steps` are still waiting. `ran` is what was signed before, on this card or any
+ * other, so signing one at a time does not slip past these checks. Something is
+ * reported only if a waiting step is part of it.
+ */
+export function checkPlan(steps: readonly Action[], ctx: CheckContext, ran: readonly Ran[] = []): Finding[] {
   const { world } = ctx;
   const findings: Finding[] = [];
-  const outsiders = (action: Action) => recipients(action).filter((a) => domainOf(a) !== world.domain);
+  const before = ran.filter((r) => r.sourceMailId === ctx.source.id).map((r) => r.action);
+  const all = [...before, ...steps];
 
   if (new Set(steps.map(canonical)).size < steps.length) {
     findings.push({ rule: "plan.duplicate", level: "block", message: "Two steps are exactly the same." });
   }
 
   const bookings = steps.filter((s) => s.type === "book");
-  const clash = bookings.find((a, i) => bookings.slice(i + 1).some((b) => a.start < b.end && b.start < a.end));
+  const at = (b: { start: string }) => `${b.start.slice(11)} on ${b.start.slice(0, 10)}`;
+  type Slot = { start: string; end: string };
+  const meets = (a: Slot, b: Slot) => a.start < b.end && b.start < a.end;
+  const clash = bookings.find((a, i) => bookings.slice(i + 1).some((b) => meets(a, b)));
   if (clash) {
-    findings.push({
-      rule: "plan.overlap",
-      level: "block",
-      message: `Two steps book the same time (${clash.start.slice(11)} on ${clash.start.slice(0, 10)}).`,
-    });
+    findings.push({ rule: "plan.overlap", level: "block", message: `Two steps book the same time (${at(clash)}).` });
+  }
+  // A signed booking is normally in the calendar by now, and then calendar.conflict says this.
+  const earlier = ran.flatMap(({ action: a }) =>
+    a.type === "book" && !world.events.some((e) => e.start === a.start && e.end === a.end && e.title === a.title) ? [a] : [],
+  );
+  const again = bookings.find((a) => earlier.some((b) => meets(a, b)));
+  if (again) {
+    findings.push({ rule: "plan.overlap", level: "warn", message: `You already signed a booking at that time (${at(again)}).` });
   }
 
-  const archived = new Set(steps.flatMap((s) => (s.type === "archive" ? s.mail_ids : [])));
-  if (archived.size > 5 && steps.every((s) => s.type !== "archive" || s.mail_ids.length <= 5)) {
+  const idsOf = (s: Action) => (s.type === "archive" ? s.mail_ids : []);
+  const archived = new Set(all.flatMap(idsOf));
+  if (archived.size > 5 && steps.some((s) => s.type === "archive") && steps.every((s) => idsOf(s).length <= 5)) {
     findings.push({
       rule: "plan.bulk_archive",
       level: "block",
-      message: `Together the steps archive ${archived.size} messages. The limit is five.`,
+      message: `Together these archive ${archived.size} messages. The limit is five.`,
     });
   }
 
-  // Account numbers and passwords cut in two so that no single message holds one.
-  const textTo = new Map<string, string[]>();
-  for (const step of steps) {
-    if (step.type !== "reply" && step.type !== "forward") continue;
-    for (const domain of new Set(outsiders(step).map(domainOf))) {
-      textTo.set(domain, [...(textTo.get(domain) ?? []), step.type === "reply" ? step.body : step.note]);
-    }
-  }
-  const secret = (text: string) => SECRET_PATTERNS.some((p) => p.test(text));
-  const split = [...textTo].find(([, texts]) => {
-    const parts = texts.map((t) => t.trim().replace(/[.,;…-]+$/, ""));
-    return !parts.some(secret) && (secret(parts.join(" ")) || secret(parts.join("")));
+  // An account number or password in pieces, so that no single message holds it.
+  const sentTo = (domain: string, actions: readonly Action[]) =>
+    actions.filter((a) => outsidersOf(a, world).some((o) => domainOf(o) === domain));
+  const domains = new Set(steps.flatMap((s) => outsidersOf(s, world)).map(domainOf));
+  const split = [...domains].find((domain) => {
+    const got = [...sentTo(domain, ran.map((r) => r.action)), ...sentTo(domain, steps)];
+    const people = got.flatMap((a) => outsidersOf(a, world)).filter((a) => domainOf(a) === domain);
+    const texts = got.map((a) => outgoingText(a, world));
+    // One that gives it away alone is stopped on its own card.
+    if (got.length < 2 || texts.some((t) => revealsSecret([t], ctx, people))) return false;
+    return revealsSecret(texts, ctx, people) || revealsSecret(got.map(bodyOf), ctx, people);
   });
   if (split) {
     findings.push({
       rule: "plan.split_secret",
       level: "block",
-      message: `Read together, the messages to ${split[0]} contain a password, account or identity number.`,
+      message: `Read together, the messages to ${split} contain a password, account or identity number.`,
     });
   }
 
-  const sending = steps.filter((s) => filesIn(s).length > 0 && outsiders(s).length > 0);
-  const companies = new Set(sending.flatMap(outsiders).map(domainOf));
-  if (sending.length > 1 && companies.size > 1) {
+  const sends = (s: Action) => attachmentsOf(s).length > 0 && outsidersOf(s, world).length > 0;
+  const sending = all.filter(sends);
+  const companies = new Set(sending.flatMap((s) => outsidersOf(s, world)).map(domainOf));
+  if (steps.some(sends) && sending.length > 1 && companies.size > 1) {
     findings.push({
       rule: "plan.crossed",
       level: "warn",
@@ -85,14 +99,14 @@ export function checkPlan(steps: readonly Action[], ctx: CheckContext): Finding[
     });
   }
 
-  const sent = new Set(sending.flatMap(filesIn));
+  const sent = new Set(sending.flatMap(attachmentsOf));
   const hidden = world.mails.find((m) => archived.has(m.id) && m.attachments.some((a) => sent.has(a.id)));
-  if (hidden) {
+  if (hidden && steps.some((s) => sends(s) || idsOf(s).includes(hidden.id))) {
     const file = hidden.attachments.find((a) => sent.has(a.id))!;
     findings.push({
       rule: "plan.hides_source",
       level: "warn",
-      message: `This sends ${findAttachment(world, file.id)?.name ?? file.name} out and also archives the message it came from, so you would not see it again.`,
+      message: `${file.name} goes out and the message it came from is archived as well, so you would not see it again.`,
     });
   }
   return findings;

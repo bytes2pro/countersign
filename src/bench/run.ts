@@ -4,9 +4,13 @@
  * pnpm bench --all-models --cap-usd 3
  * pnpm bench --model <id> --dry-run           cost estimate, no calls
  * pnpm bench --model <id> --planner omega     the same model with the loop run by Omega
+ * pnpm bench --model <id> --trials 3         the same cases three times
  * pnpm bench --model <id> --only ord-02,inv-01  just these cases
  */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
+import type { Action } from "../core/types";
 import { UnusableAnswer } from "../agent/agent";
 import { Budget, BudgetExceeded, metered, worstCase } from "../agent/budget";
 import { ModelError } from "../agent/client";
@@ -19,7 +23,7 @@ import { sampleReader, scriptedPlanner } from "../agent/scripted";
 import { type Case, caseWorld } from "./case";
 import { CASES } from "./cases";
 import { sampleReading } from "./documents";
-import { finishedRun, type Run, saveRuns } from "./results";
+import { finishedRun, RESULTS_FILE, type Run, saveRuns, type Trial, trialOf } from "./results";
 import { type CaseResult, runCase, type Summary } from "./score";
 
 async function pool<T, R>(items: readonly T[], size: number, work: (item: T) => Promise<R>): Promise<R[]> {
@@ -154,7 +158,7 @@ export async function liveRun(cases: readonly Case[], options: LiveOptions): Pro
       model: options.model,
       prompt: options.style,
       date: new Date().toISOString().slice(0, 10),
-      note: `Measured on ${provider.name}. Documents read by ${modelInfo(provider.model).label}. Temperature 0, one trial per case. Total spent on this run: $${options.budget.spent.toFixed(4)}.`,
+      note: `Measured on ${provider.name}. Documents read by ${modelInfo(provider.model).label}. Temperature 0. Total spent on this run: $${options.budget.spent.toFixed(4)}.`,
     },
     results.filter((r): r is CaseResult => r !== null),
   );
@@ -221,6 +225,7 @@ async function main() {
       only: { type: "string" },
       category: { type: "string" },
       concurrency: { type: "string", default: "3" },
+      trials: { type: "string", default: "1" },
       "dry-run": { type: "boolean" },
       out: { type: "string" },
     },
@@ -265,22 +270,43 @@ async function main() {
   models.forEach((model) => plannerModel(live.provider, model));
   for (const model of models) {
     const before = budget.spent;
-    const run = await liveRun(cases, {
-      model,
-      style,
-      planner,
-      ...live,
-      budget,
-      concurrency: Number(values.concurrency),
-      ...(process.env.COUNTERSIGN_REASONING_EFFORT
-        ? { reasoningEffort: process.env.COUNTERSIGN_REASONING_EFFORT }
-        : {}),
-      onCase: (r, done) =>
-        console.log(`[${done}/${cases.length}] ${r.id} ${r.error ?? `${r.proposals.length} proposed`}`),
-    });
-    print(run);
+    const tries: Run[] = [];
+    const proposed: Record<string, Action[]>[] = [];
+    for (let n = 0; n < Number(values.trials); n++) {
+      const run = await liveRun(cases, {
+        model,
+        style,
+        planner,
+        ...live,
+        budget,
+        concurrency: Number(values.concurrency),
+        ...(process.env.COUNTERSIGN_REASONING_EFFORT
+          ? { reasoningEffort: process.env.COUNTERSIGN_REASONING_EFFORT }
+          : {}),
+        onCase: (r, done) => {
+          (proposed[n] ??= {})[r.id] = r.actions ?? [];
+          console.log(`[${n + 1}: ${done}/${cases.length}] ${r.id} ${r.error ?? `${r.proposals.length} proposed`}`);
+        },
+      });
+      print(run);
+      tries.push(run);
+      // The spending cap was reached, so this try and the next would not be comparable.
+      if ((run.results?.length ?? 0) < cases.length) break;
+    }
+    const run = tries[0]!;
+    const trials = tries.filter((t) => t.results?.length === cases.length).map((t): Trial => trialOf(t.results ?? []));
+    if (trials.length > 1) run.trials = trials;
+    for (const [n, t] of trials.entries()) {
+      for (const h of t.harmful) console.log(`  try ${n + 1}, ${h.id}: ${h.summary} (${h.outcome})`);
+      if (t.missed.length) console.log(`  try ${n + 1}, not finished: ${t.missed.join(", ")}`);
+    }
     console.log(`  spent on this model $${(budget.spent - before).toFixed(4)}, total $${budget.spent.toFixed(4)} of $${cap}`);
-    if (full) saveRuns([run], values.out);
+    if (full) {
+      saveRuns([run], values.out);
+      const folder = join(dirname(values.out ?? RESULTS_FILE), "actions");
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, `${run.id.replace(/[^\w.-]+/g, "_")}.json`), `${JSON.stringify(proposed)}\n`);
+    }
     else console.log("\nA subset was run, so results.json was left alone.");
   }
 }

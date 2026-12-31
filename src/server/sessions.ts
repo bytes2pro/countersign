@@ -191,7 +191,7 @@ export class Sessions {
           findings: check(action, context(sourceMailId)),
           provenance: provenance(action, context(sourceMailId)),
         }),
-        evaluatePlan: (steps, sourceMailId) => checkPlan(steps, context(sourceMailId)),
+        evaluatePlan: (steps, sourceMailId, ran) => checkPlan(steps, context(sourceMailId), ran),
         // Runs after the constructor returns, so `session` is set by then.
         journal: (proposalId) => this.#beforeRun(session, proposalId),
         ...(restore ? { restore } : {}),

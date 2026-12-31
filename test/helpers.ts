@@ -32,7 +32,7 @@ export function gateFor(world: World, source: Mail, readings = new Map<string, R
   const gate = new Gate({
     now: () => now,
     executor: executor ?? sandboxExecutor(world, effects, () => now),
-    evaluatePlan: (steps) => checkPlan(steps, { world, source, readings }),
+    evaluatePlan: (steps, _mail, ran) => checkPlan(steps, { world, source, readings }, ran),
     evaluate: (action) => ({
       findings: check(action, { world, source, readings }),
       provenance: provenance(action, { world, source, readings }),

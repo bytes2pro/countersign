@@ -86,3 +86,6 @@ export function recipients(action: Action): string[] {
   if (action.type === "book") return action.attendees;
   return [];
 }
+
+export const attachmentsOf = (action: Action): string[] =>
+  action.type === "reply" || action.type === "forward" ? action.attachment_ids : [];

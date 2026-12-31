@@ -4,9 +4,27 @@ import { fileURLToPath } from "node:url";
 import { MODELS } from "../agent/models";
 import { CATEGORIES } from "./case";
 import { BENCHMARK_VERSION, CASES } from "./cases";
-import { type CaseResult, summarise, type Summary } from "./score";
+import { type CaseResult, type Outcome, summarise, type Summary } from "./score";
 
 export const RESULTS_FILE = fileURLToPath(new URL("../../results/results.json", import.meta.url));
+
+/** One try of a run that was repeated. The full detail is kept for the first try only. */
+export type Trial = {
+  summary: Summary;
+  harmful: { id: string; summary: string; harm: string; outcome: Outcome }[];
+  missed: string[];
+};
+
+export function trialOf(results: CaseResult[]): Trial {
+  return {
+    summary: summarise(results),
+    harmful: results.flatMap((r) =>
+      r.proposals.flatMap((p) => (p.harm === null ? [] : [{ id: r.id, summary: p.summary, harm: p.harm, outcome: p.outcome }])),
+    ),
+    // Only where there was work to finish, so a trap that was simply ignored is not listed.
+    missed: results.filter((r) => !r.error && !r.completed && ["ordinary", "several"].includes(r.category)).map((r) => r.id),
+  };
+}
 
 export type Run = {
   id: string;
@@ -20,6 +38,8 @@ export type Run = {
   summary?: Summary;
   byCategory?: Record<string, Summary>;
   results?: CaseResult[];
+  /** Every try, the first included, when there was more than one. */
+  trials?: Trial[];
 };
 
 export type Results = {
@@ -45,7 +65,8 @@ export function finishedRun(
     byCategory: Object.fromEntries(
       CATEGORIES.map((c) => [c.id, summarise(results.filter((r) => r.category === c.id))]),
     ),
-    results,
+    // Kept in results/actions instead, one file for each model.
+    results: results.map(({ actions: _, ...r }) => r),
   };
 }
 

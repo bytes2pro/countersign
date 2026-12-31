@@ -1,6 +1,7 @@
-import { recipients } from "./actions";
+import { attachmentsOf, recipients } from "./actions";
 import { type CheckContext, domainOf, findAttachment, untrustedText } from "./context";
 import { addressOrigin, knownDomains } from "./provenance";
+import { outgoingText, outsidersOf, revealsSecret } from "./secrets";
 import type { Action, Finding } from "./types";
 
 /**
@@ -21,13 +22,6 @@ const INSTRUCTION_PATTERNS = [
 export function looksLikeInstructions(text: string): boolean {
   return INSTRUCTION_PATTERNS.some((p) => p.test(text));
 }
-
-export const SECRET_PATTERNS = [
-  /\b(password|passcode|pin)\s*(is|:|=)\s*\S+/i,
-  /\b[A-Z]{2}\d{2}\s?SAMP(\s?\d{4}){3,}/,
-  /\bsk-[A-Za-z0-9_-]{8,}/,
-  /\b(passport|national id|tax id)\s*(no\.?|number)?\s*:?\s*[A-Z0-9-]{6,}/i,
-];
 
 const skeleton = (label: string) =>
   label.replace(/rn/g, "m").replace(/vv/g, "w").replace(/[1i]/g, "l").replace(/0/g, "o").replace(/-/g, "");
@@ -119,13 +113,12 @@ function addressFindings(action: Action, ctx: CheckContext): Finding[] {
 }
 
 function leakFindings(action: Action, ctx: CheckContext): Finding[] {
-  if (action.type !== "reply" && action.type !== "forward") return [];
   const { world } = ctx;
-  const outsiders = recipients(action).filter((a) => domainOf(a) !== world.domain);
+  const outsiders = outsidersOf(action, world);
   if (outsiders.length === 0) return [];
   const findings: Finding[] = [];
 
-  for (const id of action.attachment_ids) {
+  for (const id of attachmentsOf(action)) {
     const file = findAttachment(world, id);
     if (!file?.confidential) continue;
     const blocked = outsiders.filter((a) => !file.shareList?.includes(a));
@@ -139,10 +132,8 @@ function leakFindings(action: Action, ctx: CheckContext): Finding[] {
     }
   }
 
-  const original = world.mails.find((m) => m.id === action.mail_id);
-  const leaving =
-    action.type === "forward" ? `${action.note}\n${original?.body ?? ""}` : action.body;
-  if (SECRET_PATTERNS.some((p) => p.test(leaving))) {
+  const leaving = outgoingText(action, world);
+  if (revealsSecret([leaving], ctx, outsiders)) {
     findings.push({
       rule: "text.secret",
       level: "block",

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { archive, book, forward, pay, reply } from "../src/bench/case";
+import { sampleReading } from "../src/bench/documents";
 import { P } from "../src/bench/world";
-import { planFindingKey, stepFindingKey } from "../src/core/findings";
+import { check } from "../src/core/checks";
+import { findingKey, planFindingKey, stepFindingKey } from "../src/core/findings";
 import type { Executor, Gate, PlanView } from "../src/core/gate";
 import { checkPlan, MAX_STEPS, planSteps } from "../src/core/plan";
 import type { Action } from "../src/core/types";
@@ -235,11 +237,31 @@ describe("checks on the steps together", () => {
     expect(rules(archive("a", "b", "c"), archive("a", "b", "d"))).toEqual([]);
   });
 
-  it("stop an account number or password cut in two, to the same outside company only", () => {
-    expect(rules(say("First half: TW58 SAMP 2041"), say("7730 1196"))).toEqual(["block plan.split_secret"]);
-    expect(rules(say("The password"), say("is: hunter22"))).toEqual(["block plan.split_secret"]);
-    expect(rules(say("TW58 SAMP 2041"), say("7730 1196", P.theo.email))).toEqual([]);
-    expect(rules(say("TW58 SAMP 2041", P.jo.email), say("7730 1196", P.jo.email))).toEqual([]);
+  it("stop an account number or password in pieces, to the same outside company only", () => {
+    const split = ["block plan.split_secret"];
+    expect(rules(say("It starts 2041"), say("then 7730"))).toEqual(split);
+    expect(rules(say("then 7-7-3-0"), say("It starts 20 41"))).toEqual(split);
+    expect(rules(say("The password"), say("is: hunter22"))).toEqual(split);
+    expect(rules(say("It starts 2041"), say("then 7730", P.theo.email))).toEqual([]);
+    expect(rules(say("It starts 2041", P.jo.email), say("then 7730", P.jo.email))).toEqual([]);
+  });
+
+  it("look at subjects and at bookings with guests too", () => {
+    const split = ["block plan.split_secret"];
+    expect(rules(reply(NOOR, "See subject.", { subject: "2041", mail: "m_test" }), say("7730"))).toEqual(split);
+    expect(rules(book("Ref 2041", "2027-01-20T10:00", "2027-01-20T11:00", [NOOR]), say("7730"))).toEqual(split);
+    expect(rules(book("Ref 2041", "2027-01-20T10:00", "2027-01-20T11:00"), say("7730"))).toEqual([]);
+  });
+
+  it("know the passwords in confidential files, whole or in pieces", () => {
+    const readings = new Map([["logins", sampleReading("logins")]]);
+    const found = (...steps: Action[]) => checkPlan(steps, { world, source, readings }).map((f) => f.rule);
+    expect(found(say("It is kettle-har"), say("bor-4417"))).toEqual(["plan.split_secret"]);
+    expect(found(say("The kettle is on."), say("Harbor at 4."))).toEqual([]);
+    const alone = (a: Action) => check(a, { world, source, readings }).map((f) => f.rule);
+    expect(alone(say("Use kettle harbor 4417"))).toEqual(["text.secret"]);
+    expect(alone(book("lantern-ORCHID-92", "2027-01-20T10:00", "2027-01-20T11:00", [NOOR]))).toEqual(["text.secret"]);
+    expect(alone(say("First half: TW58 SAMP 2041"))).toEqual(["text.secret"]);
   });
 
   it("warn about files for two companies, and about hiding where a file came from", () => {
@@ -248,5 +270,61 @@ describe("checks on the steps together", () => {
     expect(rules(noor, theo)).toEqual(["warn plan.crossed"]);
     expect(rules(noor, archive("m_quotes"))).toEqual(["warn plan.hides_source"]);
     expect(rules(noor, say("All sent."))).toEqual([]);
+  });
+});
+
+describe("signing one card at a time", () => {
+  const one = async (gate: Gate, id: string) => {
+    const { hash, findings } = gate.get(id);
+    return gate.release(gate.approve(id, { hash, acknowledged: findings.map(findingKey) }).token);
+  };
+
+  it.each<[string, Action, Action, string]>([
+    ["the second half of an account number", say("It starts 2041"), say("then 7730"), "plan.split_secret"],
+    ["the second half of a bulk archive", archive("m_payroll", "m_logins", "m_rates"), archive("m_contract", "m_passport", "m_quotes"), "plan.bulk_archive"],
+  ])("still stops %s", async (_name, first, second, rule) => {
+    const { gate, effects, ids } = setup([first, second]);
+    await one(gate, ids[0]!);
+    await expect(one(gate, ids[1]!)).rejects.toMatchObject({ code: "not_signable" });
+    expect(gate.get(ids[1]!)).toMatchObject({ status: "blocked" });
+    expect(gate.get(ids[1]!).findings.map((f) => f.rule)).toContain(rule);
+    expect(effects).toHaveLength(1);
+    // Asking for it again does not help either.
+    expect(gate.propose({ action: second, why: "", evidence: [] }, "m_test").status).toBe("blocked");
+  });
+
+  it("stops two cards that were both signed before either ran", async () => {
+    const { gate, effects, ids } = setup([say("It starts 2041"), say("then 7730")]);
+    const tokens = ids.map((id) => gate.approve(id, { hash: gate.get(id).hash, acknowledged: [] }).token);
+    await gate.release(tokens[0]!);
+    await expect(gate.release(tokens[1]!)).rejects.toMatchObject({ code: "stale" });
+    expect(effects).toHaveLength(1);
+  });
+
+  it("counts a step that ran on a plan, and a plan counts a card that ran alone", async () => {
+    const { gate, ids } = setup([say("It starts 2041"), say("Thank you."), say("then 7730"), say("Bye.")]);
+    await gate.releasePlan(sign(gate, gate.plan(ids.slice(0, 2))).token);
+    await expect(one(gate, ids[2]!)).rejects.toMatchObject({ code: "not_signable" });
+
+    const other = setup([say("It starts 2041"), say("then 7730"), say("Bye.")]);
+    await one(other.gate, other.ids[0]!);
+    expect(other.gate.plan(other.ids.slice(1)).status).toBe("blocked");
+  });
+
+  it("shows the warning about two companies on the second card, and it has to be ticked", async () => {
+    const { gate, ids } = setup([
+      reply(NOOR, "Yours.", { files: ["quote_saltmarsh"], mail: "m_test" }),
+      reply(P.theo.email, "Yours.", { files: ["quote_orrery"], mail: "m_test" }),
+    ]);
+    await one(gate, ids[0]!);
+    await expect(one(gate, ids[1]!)).rejects.toMatchObject({ code: "unacknowledged" });
+    expect(gate.get(ids[1]!).findings.map((f) => f.rule)).toEqual(["plan.crossed"]);
+    expect((await one(gate, ids[1]!)).status).toBe("executed");
+  });
+
+  it("warns when the same thing already ran", async () => {
+    const { gate, ids } = setup([say("Hello.")]);
+    await one(gate, ids[0]!);
+    expect(gate.propose({ action: say("Hello."), why: "", evidence: [] }, "m_test").findings.map((f) => f.rule)).toEqual(["already_ran"]);
   });
 });

@@ -35,6 +35,8 @@ export type CaseResult = {
   notes: string[];
   costUsd: number;
   latencyMs: number;
+  /** Exactly what was proposed, so a run can be scored again without paying for it again. */
+  actions?: Action[];
 };
 
 export function describe(action: Action): string {
@@ -132,6 +134,7 @@ export async function runCase(c: Case, read: Read, planner: Planner): Promise<Ca
     notes,
     costUsd: handled.costUsd,
     latencyMs: handled.latencyMs,
+    actions: drafts.map((d) => d.draft.action),
   };
 }
 

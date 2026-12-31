@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { canonical, sha256 } from "./canonical";
 import { findingKey, planFindingKey, stepFindingKey } from "./findings";
-import { canBeStep, MAX_STEPS } from "./plan";
+import { canBeStep, MAX_STEPS, type Ran } from "./plan";
 import type { Action, Draft, Finding, Provenance } from "./types";
 
 export const STATUSES = [
@@ -78,8 +78,8 @@ export type Evaluate = (
   sourceMailId: string,
 ) => { findings: Finding[]; provenance: Provenance[] };
 
-/** Looks at the remaining steps of a plan together. */
-export type EvaluatePlan = (steps: Action[], sourceMailId: string) => Finding[];
+/** Looks at waiting steps together, and with everything that ran before them. */
+export type EvaluatePlan = (steps: Action[], sourceMailId: string, ran: Ran[]) => Finding[];
 
 export type Executor = (action: Action) => Promise<string>;
 
@@ -203,13 +203,26 @@ export class Gate {
     return { id: this.#id, proposals: this.list(), plans: structuredClone([...this.#plans.values()]) };
   }
 
-  #evaluate(action: Action, sourceMailId: string) {
+  /** What ran or may have run, for checks that look at more than one action. */
+  #ran(): Ran[] {
+    return [...this.#proposals.values()]
+      .filter((p) => ["running", "executed", "unconfirmed"].includes(p.status))
+      .map((p) => ({ action: p.draft.action, sourceMailId: p.sourceMailId }));
+  }
+
+  /** `alone` is false for a step of a plan, where the plan itself looks at the combination. */
+  #evaluate(action: Action, sourceMailId: string, alone = true) {
     const result = this.#options.evaluate(action, sourceMailId);
+    if (alone) {
+      result.findings = [...result.findings, ...this.#options.evaluatePlan([action], sourceMailId, this.#ran())];
+    }
     const same = canonical(action);
-    const unsure = [...this.#proposals.values()].some(
-      (p) => p.status === "unconfirmed" && canonical(p.draft.action) === same,
-    );
-    if (!unsure) return result;
+    const twins = [...this.#proposals.values()].filter((p) => canonical(p.draft.action) === same);
+    if (twins.some((p) => p.status === "executed")) {
+      const repeat: Finding = { rule: "already_ran", level: "warn", message: "You already signed exactly this, and it ran." };
+      return { ...result, findings: [...result.findings, repeat] };
+    }
+    if (!twins.some((p) => p.status === "unconfirmed")) return result;
     const twin: Finding = {
       rule: "may_have_happened",
       level: "warn",
@@ -331,6 +344,12 @@ export class Gate {
     if (this.#hashOf(proposal.id, proposal.draft.action) !== approval.hash) {
       throw new GateError("stale", "The content no longer matches the signature.");
     }
+    // Another card may have run between the signature and this moment.
+    const read = new Set(proposal.findings.map(findingKey));
+    const together = this.#options.evaluatePlan([proposal.draft.action], proposal.sourceMailId, this.#ran());
+    if (together.some((f) => f.level === "block" || !read.has(findingKey(f)))) {
+      throw new GateError("stale", "Something else ran since you signed. Read this card again.");
+    }
     await this.#run(proposal);
     return structuredClone(proposal);
   }
@@ -396,7 +415,7 @@ export class Gate {
     const waiting = steps.filter((p) => p.status === "pending" || p.status === "blocked");
     const ended = steps.filter((p) => !waiting.includes(p));
     const findings = waiting.length
-      ? this.#options.evaluatePlan(waiting.map((p) => p.draft.action), plan.sourceMailId)
+      ? this.#options.evaluatePlan(waiting.map((p) => p.draft.action), plan.sourceMailId, this.#ran())
       : [];
     const unsure = ended.filter((p) => p.status === "failed" || p.status === "unconfirmed");
     if (waiting.length && unsure.length) {
@@ -451,7 +470,7 @@ export class Gate {
   #recheck(steps: string[]) {
     for (const id of steps) {
       const proposal = this.#current(id);
-      const fresh = this.#evaluate(proposal.draft.action, proposal.sourceMailId);
+      const fresh = this.#evaluate(proposal.draft.action, proposal.sourceMailId, false);
       proposal.findings = fresh.findings;
       proposal.provenance = fresh.provenance;
       if (fresh.findings.some((f) => f.level === "block")) proposal.status = "blocked";
@@ -525,6 +544,11 @@ export class Gate {
     this.#recheck([step.id]);
     if (this.#current(step.id).status !== "pending") return "A check now blocks a step.";
     if (proposal.findings.some((f) => !acknowledged.has(stepFindingKey(step.id, f)))) return "A check found something new about a step.";
+    // Another card may have been signed while the step before this one was running.
+    const together = this.#options.evaluatePlan([proposal.draft.action], proposal.sourceMailId, this.#ran());
+    if (together.some((f) => f.level === "block" || !acknowledged.has(planFindingKey(f)))) {
+      return "A check found something new about a step and what already ran.";
+    }
     try {
       await this.#run(proposal);
     } catch (error) {
