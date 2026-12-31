@@ -66,7 +66,7 @@ export function chatProvider(chat: MeteredChat, options: { model: string; reason
           function: { name: t.name, description: t.description, parameters: t.inputSchema },
         })),
         tool_choice: "auto",
-        max_completion_tokens: 4000,
+        max_completion_tokens: 8000,
         temperature: 0,
         ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
       });

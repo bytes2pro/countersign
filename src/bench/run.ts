@@ -185,7 +185,7 @@ export function estimate(cases: readonly Case[], model: string, style: PromptSty
             { role: "user", content: userPrompt(world, source, readings) },
           ],
           tools: tools(),
-          max_completion_tokens: 4000,
+          max_completion_tokens: 8000,
         },
         planner,
       );

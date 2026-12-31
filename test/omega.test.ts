@@ -106,7 +106,7 @@ describe("Omega on our Token Factory client", () => {
         return chat(request);
       }, { model }),
     )(s.turn, s.outbox);
-    expect(seen[0]).toMatchObject({ model, tool_choice: "auto", temperature: 0, max_completion_tokens: 4000 });
+    expect(seen[0]).toMatchObject({ model, tool_choice: "auto", temperature: 0, max_completion_tokens: 8000 });
     expect(seen[0]!.tools).toEqual(tools());
     const [asked, first, second] = seen[1]!.messages.slice(2);
     expect(asked).toMatchObject({ role: "assistant", tool_calls: [{ id: "c1" }, { id: "c2" }] });
