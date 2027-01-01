@@ -64,6 +64,17 @@ export function Inbox({ state, selected, refresh }: { state: State | null; selec
   }, [current]);
   useEffect(load, [load]);
 
+  // The app may be finishing a message by itself, so look again until it has.
+  const going = detail?.mail.id === current && detail?.unfinished?.going === true;
+  useEffect(() => {
+    if (!going) return;
+    const timer = setInterval(load, 1500);
+    return () => {
+      clearInterval(timer);
+      refresh();
+    };
+  }, [going, load, refresh]);
+
   if (!state) return <p className="loading">Opening the sample inbox.</p>;
 
   const askAgain = async (live: boolean) => {
@@ -155,13 +166,18 @@ export function Inbox({ state, selected, refresh }: { state: State | null; selec
             <div className="proposals">
               <h2>Proposed, not done</h2>
               {shown.unfinished?.going && (
-                <p className="note" role="status">The assistant is still working on this message.</p>
+                <p className="note" role="status">
+                  {shown.unfinished.pickedUp
+                    ? "This was stopped halfway. The assistant has picked it up again and is working on it now. You do not need to press anything."
+                    : "The assistant is still working on this message."}
+                </p>
               )}
               {shown.unfinished && !shown.unfinished.going && (
                 <div className="note" role="status">
                   <p>
                     <strong>This was stopped halfway.</strong> The app closed before the assistant finished this
-                    message. Nothing from that attempt was run.
+                    message{shown.unfinished.pickedUp && ", and trying again by itself did not work"}. Nothing from
+                    that attempt was run.
                   </p>
                   <button
                     type="button"

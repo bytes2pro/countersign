@@ -56,7 +56,14 @@ const answerInput = z.strictObject({
   ms: z.number().min(0),
 });
 
-export function createApp(config: Config) {
+/** How often a run that was cut off is picked up by itself. After that a person has to press the button. */
+const MAX_PICKUPS = 2;
+/** The most runs picked up after one start, so a busy demo does not spend its day at once. */
+const MAX_QUEUE = 20;
+
+export const createApp = (config: Config) => createServer(config).app;
+
+export function createServer(config: Config) {
   const executor = config.executor ?? (config.composio ? composioExecutor(config.composio) : undefined);
   const sessions = new Sessions({
     ...(config.dataDir ? { dataDir: config.dataDir } : {}),
@@ -212,6 +219,8 @@ export function createApp(config: Config) {
     }
   }
 
+  const going = (s: Session, mailId: string) => s.working === mailId || s.queued.has(mailId);
+
   function visitorKey(c: Context): string {
     if (config.trustProxy) {
       const forwarded = c.req.header("x-forwarded-for")?.split(",").at(-1)?.trim();
@@ -237,7 +246,7 @@ export function createApp(config: Config) {
       blocked: count("blocked"),
       signed: count("executed"),
       unsure: count("unconfirmed"),
-      interrupted: s.unfinished.has(mail.id) && s.working !== mail.id,
+      interrupted: s.unfinished.has(mail.id) && !going(s, mail.id),
     };
   };
 
@@ -267,7 +276,7 @@ export function createApp(config: Config) {
       notes: s.notes.get(mailId) ?? [],
       run: s.runs.get(mailId) ?? null,
       unfinished: s.unfinished.has(mailId)
-        ? { how: s.unfinished.get(mailId)!, going: s.working === mailId }
+        ? { how: s.unfinished.get(mailId)!, going: going(s, mailId), pickedUp: s.pickedUp.has(mailId) || s.queued.has(mailId) }
         : null,
       point: DEMOS.find((d) => d.case.mail.id === mailId)?.case.point ?? null,
     };
@@ -421,7 +430,10 @@ export function createApp(config: Config) {
 
   async function liveRun(c: Context, s: Session, mail: Mail, at: Step) {
     const admitted = limits.admit(visitorKey(c));
-    if (!admitted.ok) return admitted.reason;
+    return admitted.ok ? askModel(s, mail, at) : admitted.reason;
+  }
+
+  async function askModel(s: Session, mail: Mail, at: Step) {
     const settle = limits.hold(config.policy.runCapUsd);
     try {
       await run(s, mail, "live", at);
@@ -436,6 +448,41 @@ export function createApp(config: Config) {
     }
   }
 
+  /**
+   * Finish what a stop cut off, one message at a time. Only the thinking is done
+   * again. It can only propose, and the day's spending limit still holds. A signed
+   * action that was cut off is never repeated.
+   */
+  async function resume(): Promise<void> {
+    const work = sessions
+      .all()
+      .flatMap((s) => [...s.unfinished].map(([id, how]) => ({ s, id, how })))
+      .filter(({ s, id, how }) => (s.pickedUp.get(id) ?? 0) < MAX_PICKUPS && (how === "scripted" || chat))
+      .slice(0, MAX_QUEUE);
+    for (const { s, id } of work) s.queued.add(id);
+
+    for (const { s, id, how } of work) {
+      const mail = s.world.mails.find((m) => m.id === id);
+      try {
+        if (!mail || s.closed || s.working || !s.unfinished.has(id)) continue;
+        // Counted and saved first, so a message that brings the app down is not tried for ever.
+        s.pickedUp.set(id, (s.pickedUp.get(id) ?? 0) + 1);
+        const problem = await tracked(s, mail, how, async (at) => {
+          at.facts({ "run.picked_up": true });
+          return how === "live" ? askModel(s, mail, at) : run(s, mail, "scripted", at);
+        });
+        if (problem) s.unfinished.set(id, how);
+        else s.pickedUp.delete(id);
+        sessions.save(s);
+      } catch (error) {
+        s.unfinished.set(id, how);
+        console.error(`Could not pick up a message: ${(error as Error).message}`);
+      } finally {
+        s.queued.delete(id);
+      }
+    }
+  }
+
   app.post("/api/mail/:id/run", async (c) => {
     const s = await session(c);
     const mail = s.world.mails.find((m) => m.id === c.req.param("id"));
@@ -443,6 +490,7 @@ export function createApp(config: Config) {
     const wantsLive = c.req.query("live") === "1";
     if (wantsLive && !chat) return c.json({ error: "No model is configured on this server." }, 400);
     if (s.working) return c.json({ error: "Still working on the last one." }, 429);
+    s.pickedUp.delete(mail.id);
     const problem = await tracked(s, mail, wantsLive ? "live" : "scripted", async (at) =>
       wantsLive ? liveRun(c, s, mail, at) : run(s, mail, "scripted", at),
     );
@@ -526,5 +574,5 @@ export function createApp(config: Config) {
     });
   });
 
-  return app;
+  return { app, resume };
 }

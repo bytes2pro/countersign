@@ -67,7 +67,7 @@ Kill the process at any moment, even with `kill -9`, and start it again with the
 | It was stopped | What you find |
 | --- | --- |
 | With cards waiting | The same cards with the same fingerprints. You sign again, because approvals are never saved |
-| While the assistant was working on a message | "This was stopped halfway", with a button to run it again. The message, any earlier cards and any files a model already read are kept |
+| While the assistant was working on a message | It picks the message up again by itself and finishes. The message, any earlier cards and any files a model already read are kept. It tries twice, then leaves a button |
 | While a signed action was running | "Check whether this happened". That card can never be signed or run again. If the same action is proposed once more, the new card carries a warning |
 | After an action finished | The result |
 
@@ -76,9 +76,12 @@ How it holds:
 - **Written down first.** Before an action runs, the app saves the session and then creates a marker file for that action. If either fails, it does not run. A marker can be created only once, so this also holds if an old copy of the session file is put back, or if two copies of the app share the folder.
 - **Saved in one step.** Each change is written to a new file and renamed over the old one, so a stop never leaves half a file.
 - **Saved files are not trusted.** Each one is sealed with a key made on first start, then checked against a strict schema. Contacts, bank details and share lists are never read from it. Fingerprints are worked out again and the checks run again, so a blocked card stays blocked. A file that fails is not opened, and the visitor is told.
+- **Only the thinking is done again.** Picking a message up can only lead to new cards, never to an action. The try is counted on disk before it starts, so a message that brings the app down is not tried for ever. The daily spending limit still holds.
 - **Bounded.** 300 sessions, 60 cards each, deleted an hour after last use. Only the user running the app can read the files. They hold neither the session cookie nor approval tokens.
 
-**Tried by hand with a real model.** On 1 January a typed job with three steps was given to the server with the Omega planner, and the server was killed with `kill -9` about six seconds in. After the restart the message said it was stopped halfway. It did not resume by itself. One press of **Run it again** did the job, and this was tried twice. The first time one step was wrong (the missing file above). The second time, with the new warning in place, all three steps were right and ran on one signature. Both are in [`results/stop-test.json`](results/stop-test.json).
+**Tried by hand with a real model.** On 1 January a typed job with three steps was given to the server with the Omega planner, and the server was killed with `kill -9` about six seconds in. At that time the app waited for you to press **Run it again**. It was tried twice. The first time one step was wrong (the missing file above). The second time, with the new warning in place, all three steps were right and ran on one signature.
+
+Then we made it finish by itself and tried the same job three more times, killed five seconds in. All three times it picked the job up after the restart and had the right three steps waiting for a signature 34 to 59 seconds later. Nobody touched it, and nothing ran before a signature. All five are in [`results/stop-test.json`](results/stop-test.json).
 
 [`test/crash.test.ts`](test/crash.test.ts) starts a real server, kills it with SIGKILL at each of these moments, starts it again and counts what was sent. [`test/store.test.ts`](test/store.test.ts) covers edited, damaged, old and expired files.
 
@@ -348,7 +351,7 @@ pnpm screenshots     # retake screenshots/ (same)
 - The demo has no login. Each visitor gets a separate sandbox, saved on the server for up to an hour after last use.
 - The seal on saved files stops edits by anyone who cannot read `data/key`. Someone who can read that key and write to the folder controls the app anyway.
 - After a stop in the middle of an action the app cannot find out what happened. It says so and leaves the checking to you.
-- An interrupted run is not resumed by itself, because that could spend money unasked. You press the button.
+- A message picked up after a stop is thought through from the start, apart from files already read. That costs a second run.
 - Per-visitor run limits are kept in memory and reset with a restart. The daily spending cap is saved.
 
 ## Built on

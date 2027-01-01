@@ -47,6 +47,10 @@ export type Session = {
   composed: Composed[];
   /** Runs that started. One that is still here after a restart was cut off. */
   unfinished: Map<string, How>;
+  /** How often each unfinished run was picked up again by itself. */
+  pickedUp: Map<string, number>;
+  /** Waiting to be picked up by itself, now that the app is back. */
+  queued: Set<string>;
   /** The trace each message was handled in, so a signature later joins it. Not kept across restarts. */
   traces: Map<string, SpanContext>;
   /** The message being worked on in this process, if any. */
@@ -178,6 +182,8 @@ export class Sessions {
       notes: new Map(saved?.notes),
       runs: new Map(saved?.runs),
       unfinished: new Map(saved?.unfinished),
+      pickedUp: new Map(saved?.pickedUp),
+      queued: new Set(),
       traces: new Map(),
       seen: Math.min(saved?.seen ?? Infinity, this.#now()),
       savedAt: 0,
@@ -210,6 +216,7 @@ export class Sessions {
       notes: [...session.notes],
       runs: [...session.runs],
       unfinished: [...session.unfinished],
+      pickedUp: [...session.pickedUp],
       effects: session.effects,
       gate: { plans: [], ...session.gate.snapshot() },
     });
@@ -236,6 +243,11 @@ export class Sessions {
       session.saved = false;
       console.error(`Could not save a session: ${(error as Error).message}`);
     }
+  }
+
+  /** Every open session, the most recently used first. */
+  all(): Session[] {
+    return [...this.#open.values()].sort((a, b) => b.seen - a.seen);
   }
 
   get(cookie: string | undefined): Session | undefined {

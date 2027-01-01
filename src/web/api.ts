@@ -63,7 +63,7 @@ export type Detail = {
   notes: string[];
   run: { source: "scripted" | "model"; label: string; costUsd: number; latencyMs: number } | null;
   /** A run that has not finished. If it is not going, the app stopped in the middle of it. */
-  unfinished: { how: "live" | "scripted"; going: boolean } | null;
+  unfinished: { how: "live" | "scripted"; going: boolean; pickedUp: boolean } | null;
   point: string | null;
 };
 

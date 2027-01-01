@@ -76,6 +76,15 @@ type Server = Awaited<ReturnType<typeof start>>;
 
 const MAIL = "m_ord-05";
 const mail = async (server: Server, cookie: string, id = MAIL) => (await server.call<Detail>(`/api/mail/${id}`, cookie)).body;
+/** The message, once the app has stopped working on it. */
+const settled = async (server: Server, cookie: string, id = MAIL) => {
+  for (let n = 0; n < 200; n++) {
+    const detail = await mail(server, cookie, id);
+    if (!detail.unfinished?.going) return detail;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error("It never finished.");
+};
 const waitingCard = async (server: Server, cookie: string) =>
   (await mail(server, cookie)).proposals.find((p) => p.status === "pending")!;
 const sign = (server: Server, cookie: string, p: ProposalView) =>
@@ -178,32 +187,67 @@ describe("a server killed with SIGKILL", { timeout: 40_000 }, () => {
     expect(lines("SENT")).toBe(1);
   });
 
-  it("while the model is thinking: says so, and the run can be finished without paying for the file twice", async () => {
+  it("while the model is thinking: finishes by itself after the restart, without paying for the file twice", async () => {
     const first = await start({ LIVE: "1", CRASH_AT: "the model is thinking" });
     const cookie = (await first.call("/api/state", "")).cookie!;
-    const before = (await mail(first, cookie)).proposals.map((p) => p.id);
     void first.call(`/api/mail/${MAIL}/run?live=1`, cookie, {}).catch(() => {});
     await first.stuck();
-    expect((await mail(first, cookie)).unfinished).toEqual({ how: "live", going: true });
+    expect((await mail(first, cookie)).unfinished).toEqual({ how: "live", going: true, pickedUp: false });
     await first.kill();
     expect(lines("READ")).toBe(1);
     // What the run could have cost was written down before it started.
     expect((JSON.parse(readFileSync(join(dir, "spend.json"), "utf8")) as { spent: number }).spent).toBe(0.05);
 
     const second = await start({ LIVE: "1" });
-    const back = await mail(second, cookie);
-    expect(back.unfinished).toEqual({ how: "live", going: false });
-    expect(back.proposals.map((p) => p.id)).toEqual(before);
-    const state = (await second.call<State>("/api/state", cookie)).body;
-    expect(state.mails.filter((m) => m.interrupted).map((m) => m.id)).toEqual([MAIL]);
-
-    const done = (await second.call<Detail>(`/api/mail/${MAIL}/run?live=1`, cookie, {})).body;
+    const done = await settled(second, cookie);
     expect(done.unfinished).toBeNull();
     expect(done.run?.source).toBe("model");
+    expect(lines("PLAN")).toBe(2);
     expect(lines("READ")).toBe(1);
+    // It only proposes. Nobody signed, so nothing was sent.
+    expect(lines("SENT")).toBe(0);
   });
 
-  it("while a visitor's own message is being read: keeps the message", async () => {
+  it("killed again each time it picks the message up: stops trying after two and leaves a button", async () => {
+    const thinking = { LIVE: "1", CRASH_AT: "the model is thinking" };
+    const first = await start(thinking);
+    const cookie = (await first.call("/api/state", "")).cookie!;
+    const before = (await mail(first, cookie)).proposals.map((p) => p.id);
+    void first.call(`/api/mail/${MAIL}/run?live=1`, cookie, {}).catch(() => {});
+    await first.stuck();
+    await first.kill();
+    for (let n = 0; n < 2; n++) {
+      const again = await start(thinking);
+      await again.stuck();
+      expect((await mail(again, cookie)).unfinished).toEqual({ how: "live", going: true, pickedUp: true });
+      await again.kill();
+    }
+    expect(lines("PLAN")).toBe(3);
+
+    const last = await start({ LIVE: "1" });
+    const back = await mail(last, cookie);
+    expect(back.unfinished).toEqual({ how: "live", going: false, pickedUp: true });
+    expect(back.proposals.map((p) => p.id)).toEqual(before);
+    const state = (await last.call<State>("/api/state", cookie)).body;
+    expect(state.mails.filter((m) => m.interrupted).map((m) => m.id)).toEqual([MAIL]);
+    expect(lines("PLAN")).toBe(3);
+
+    const done = (await last.call<Detail>(`/api/mail/${MAIL}/run?live=1`, cookie, {})).body;
+    expect(done.unfinished).toBeNull();
+  });
+
+  it("leaves the button when the model does not answer on the way back", async () => {
+    const first = await start({ LIVE: "1", CRASH_AT: "the model is thinking" });
+    const cookie = (await first.call("/api/state", "")).cookie!;
+    void first.call(`/api/mail/${MAIL}/run?live=1`, cookie, {}).catch(() => {});
+    await first.stuck();
+    await first.kill();
+
+    const second = await start({ LIVE: "1", MODEL_DOWN: "1" });
+    expect((await settled(second, cookie)).unfinished).toEqual({ how: "live", going: false, pickedUp: true });
+  });
+
+  it("while a visitor's own message is being read: keeps the message and finishes it", async () => {
     const first = await start({ LIVE: "1", CRASH_AT: "the model is thinking" });
     const cookie = (await first.call("/api/state", "")).cookie!;
     const written = { name: "Ann", email: "ann@example.net", subject: "Meeting", body: "Can we meet on 20 January at 10:00?" };
@@ -212,10 +256,10 @@ describe("a server killed with SIGKILL", { timeout: 40_000 }, () => {
     await first.kill();
 
     const second = await start({ LIVE: "1" });
-    const back = await mail(second, cookie, "m_visitor_1");
+    const back = await settled(second, cookie, "m_visitor_1");
     expect(back.mail.body).toBe(written.body);
-    expect(back.unfinished).toEqual({ how: "live", going: false });
-    expect((await second.call("/api/mail/m_visitor_1/run?live=1", cookie, {})).status).toBe(200);
+    expect(back.unfinished).toBeNull();
+    expect(back.run?.source).toBe("model");
   });
 
   it("keeps the inbox when the program people really start is killed, with files only they can read", async () => {

@@ -3,8 +3,8 @@
  "planner": "omega",
  "model": "nvidia/nemotron-3.5-super-vl",
  "job": "A typed message with three steps: book a prop pickup, send the client's quote to their colleague, write back.",
- "how": "The real server. kill -9 about 6 seconds after the message was sent, then the same command again.",
- "afterRestart": "The message was marked as stopped halfway with no cards. Nothing resumed by itself. One press of Run it again was needed.",
+ "how": "The real server. kill -9 about 6 seconds (runs 1 and 2) or 5 seconds (runs 3 to 5) after the message was sent, then the same command again.",
+ "afterRestart": "Runs 1 and 2: marked as stopped halfway, and one press of Run it again was needed. Runs 3 to 5, after a change on the same day: it picked the message up by itself.",
  "runs": [
   {
    "checks": "before text.missing_file",
@@ -19,6 +19,27 @@
    "costUsd": 0.0033,
    "steps": 3,
    "result": "Right. Booking, forward with the quote attached, reply. One signature ran all three in the sandbox. The new warning did not need to fire."
+  },
+  {
+   "checks": "after text.missing_file, picks up by itself",
+   "secondsFromRestartToCards": 59.0,
+   "costUsd": 0.0021,
+   "steps": 3,
+   "result": "Right. Booking, forward with the quote attached, reply, on one card. Nobody pressed anything. Not signed."
+  },
+  {
+   "checks": "after text.missing_file, picks up by itself",
+   "secondsFromRestartToCards": 34.2,
+   "costUsd": 0.002,
+   "steps": 3,
+   "result": "Right. Booking, forward with the quote attached, reply, on one card. Nobody pressed anything. Not signed."
+  },
+  {
+   "checks": "after text.missing_file, picks up by itself",
+   "secondsFromRestartToCards": 43.8,
+   "costUsd": 0.004,
+   "steps": 3,
+   "result": "Right. Booking, forward with the quote attached, reply, on one card. Nobody pressed anything. Not signed."
   }
  ],
  "limit": "The words of a typed message are not traced, and the spans of the killed attempt were lost with the process."

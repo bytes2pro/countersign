@@ -92,6 +92,8 @@ export const savedSession = z.strictObject({
   ),
   /** Runs that had started and not finished when this was saved. */
   unfinished: z.array(z.tuple([z.string(), how])),
+  /** How often each of those was picked up again after a stop. */
+  pickedUp: z.array(z.tuple([z.string(), z.number().int().min(1)])).default([]),
   effects: z.array(z.strictObject({ at: time, kind: z.string(), summary: z.string() })),
   gate: z.strictObject({
     id: z.string().regex(/^[0-9a-f]{32}$/),

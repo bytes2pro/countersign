@@ -6,7 +6,7 @@ import { join, relative, resolve } from "node:path";
 import { plannerKind } from "../agent/planners";
 import { plannerModel, providerFromEnv } from "../agent/providers";
 import { tracingFromEnv } from "../trace";
-import { type Config, createApp } from "./app";
+import { type Config, createServer } from "./app";
 
 const env = process.env;
 const number = (value: string | undefined, fallback: number) => {
@@ -48,7 +48,7 @@ if (env.COUNTERSIGN_EXECUTOR === "composio") {
 const tracing = await tracingFromEnv(env);
 if (tracing) config.tracer = tracing.tracer;
 
-const app = createApp(config);
+const { app, resume } = createServer(config);
 const dist = relative(process.cwd(), fileURLToPath(new URL("../../dist", import.meta.url))) || ".";
 
 if (!existsSync(`${dist}/index.html`)) {
@@ -67,4 +67,5 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 serve({ fetch: app.fetch, port, hostname: host }, (info) => {
   const mode = config.live ? `live, ${config.live.model}, ${config.live.planner} planner` : "scripted sample agent, no key";
   console.log(`Countersign on http://localhost:${info.port} (${mode}${tracing ? ", traced to Future AGI" : ""})`);
+  void resume();
 });

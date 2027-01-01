@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
-const { CRASH_AT = "", CRASH_ON = "1", DATA_DIR = "", OUTBOX = "", LIVE = "" } = process.env;
+const { CRASH_AT = "", CRASH_ON = "1", DATA_DIR = "", OUTBOX = "", LIVE = "", MODEL_DOWN = "" } = process.env;
 
 function freeze(): never {
   fs.writeSync(1, "AT\n");
@@ -31,7 +31,7 @@ fs.openSync = (path, ...rest) => {
 syncBuiltinESMExports();
 
 const { serve } = await import("@hono/node-server");
-const { createApp } = await import("../../src/server/app");
+const { createServer } = await import("../../src/server/app");
 
 const log = (line: string) => fs.appendFileSync(OUTBOX, `${line}\n`);
 
@@ -43,6 +43,7 @@ const fakeFactory = (async (_url: URL, init: RequestInit) => {
     fs.writeSync(1, "AT\n");
     return new Promise(() => {});
   }
+  if (MODEL_DOWN) return new Response("{}", { status: 400 });
   const message = reading
     ? { content: '{"document_type":"chat","visible_text":"Tuesday 19 Jan","instructions_to_software":[]}' }
     : { content: "Nothing to do." };
@@ -50,7 +51,7 @@ const fakeFactory = (async (_url: URL, init: RequestInit) => {
 }) as typeof fetch;
 
 let actions = 0;
-const app = createApp({
+const { app, resume } = createServer({
   policy: { runCapUsd: 0.05, dayCapUsd: 1, perHour: 5, perDay: 15 },
   dataDir: DATA_DIR,
   ledgerFile: `${DATA_DIR}/spend.json`,
@@ -73,4 +74,7 @@ const app = createApp({
     : {}),
 });
 
-serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" }, (info) => fs.writeSync(1, `PORT ${info.port}\n`));
+serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" }, (info) => {
+  fs.writeSync(1, `PORT ${info.port}\n`);
+  void resume();
+});
