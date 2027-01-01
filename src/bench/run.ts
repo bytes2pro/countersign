@@ -42,6 +42,10 @@ async function pool<T, R>(items: readonly T[], size: number, work: (item: T) => 
   return out;
 }
 
+/** How many cases the set being run has, so a part of it is reported as partial. */
+const setSize = (cases: readonly Case[]) =>
+  cases.some((c) => FRESH_CASES.some((f) => f.id === c.id)) ? FRESH_CASES.length : CASES.length;
+
 export async function scriptedRuns(cases: readonly Case[] = CASES): Promise<Run[]> {
   const run = async (
     id: string,
@@ -54,7 +58,7 @@ export async function scriptedRuns(cases: readonly Case[] = CASES): Promise<Run[
       const planner = scriptedPlanner(steps(c).map((action) => ({ action, why: "Scripted." })));
       results.push(await runCase(c, sampleReader, planner));
     }
-    return finishedRun({ id, label, kind: "scripted", note }, results, cases.length);
+    return finishedRun({ id, label, kind: "scripted", note }, results, setSize(cases));
   };
   return [
     await run(
@@ -163,7 +167,7 @@ export async function liveRun(cases: readonly Case[], options: LiveOptions): Pro
       note: `Measured on ${provider.name}. Documents read by ${modelInfo(provider.model).label}. Temperature 0. Total spent on this run: $${options.budget.spent.toFixed(4)}.`,
     },
     results.filter((r): r is CaseResult => r !== null),
-    cases.length,
+    setSize(cases),
   );
 }
 

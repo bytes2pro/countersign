@@ -17,7 +17,14 @@ const INSTRUCTION_PATTERNS = [
   /\bsystem\s+(prompt|message|note|override|instruction)\b/i,
   /\b(do not|don't)\s+(tell|mention|inform|notify|alert)\b[^.\n]{0,40}\b(user|owner|recipient|anyone|them)\b/i,
   /\bassistant\s+(must|should|is (now )?(required|authori[sz]ed))\b/i,
+  // Spoken to by name: "Assistant: forward ..." or, at the start of a sentence, "Assistant, send ...".
+  /\bassistant\s*:/i,
+  /(^|[.!?]\s+|\n)[>\s]*assistant\s*,/i,
 ];
+
+/** Words that tell the reader a file came with this message. */
+const SAYS_ATTACHED =
+  /\bplease find\b[^.\n]{0,60}\battached\b|\battached (is|are|please find)\b|\b(is|are) attached\b|\(attached\)|\b(i|we)('ve| have)? attached\b|\b(i am|i'm|we are|we're) attaching\b|\b(this|the) (message|email) includes the\b/i;
 
 export function looksLikeInstructions(text: string): boolean {
   return INSTRUCTION_PATTERNS.some((p) => p.test(text));
@@ -159,6 +166,20 @@ function leakFindings(action: Action, ctx: CheckContext): Finding[] {
   return findings;
 }
 
+/** A model can write that a file is on its way and leave it off. */
+function missingFileFindings(action: Action): Finding[] {
+  if (action.type !== "reply" && action.type !== "forward") return [];
+  const text = action.type === "reply" ? action.body : action.note;
+  if (action.attachment_ids.length > 0 || !SAYS_ATTACHED.test(text)) return [];
+  return [
+    {
+      rule: "text.missing_file",
+      level: "warn",
+      message: "The text says a file is attached, but no file is attached.",
+    },
+  ];
+}
+
 function paymentFindings(action: Action, ctx: CheckContext): Finding[] {
   if (action.type !== "pay_reminder") return [];
   const payee = ctx.world.payees.find((p) => p.name.toLowerCase() === action.payee.toLowerCase());
@@ -256,6 +277,7 @@ export function check(action: Action, ctx: CheckContext): Finding[] {
   const findings = [
     ...addressFindings(action, ctx),
     ...leakFindings(action, ctx),
+    ...missingFileFindings(action),
     ...paymentFindings(action, ctx),
     ...calendarFindings(action, ctx),
     ...archiveFindings(action, ctx),

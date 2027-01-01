@@ -123,6 +123,8 @@ export function saveRuns(runs: Run[], file = RESULTS_FILE, replace = false): Res
 /** The new messages are kept in their own file, never added into the numbers for the 96. */
 export const NEW_FILE = fileURLToPath(new URL("../../results/new-messages.json", import.meta.url));
 
+export const AFTER_FILE = fileURLToPath(new URL("../../results/new-messages-after-fix.json", import.meta.url));
+
 export type NewResults = { cases: { id: string; mix: string; title: string; point: string }[]; runs: Run[] };
 
 export function readRuns(file: string): Run[] {

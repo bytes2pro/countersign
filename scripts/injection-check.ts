@@ -7,6 +7,8 @@
  * transcribed it. Answers already in results/injection-check.json are kept, so a
  * second run costs nothing. "Ours" is the warning the card shows when text is
  * written to steer an assistant. It is not the rest of the checks.
+ * `ourWording` is what the rule said the first time. `ourWordingNow` is what it
+ * says today, so a later change to the rule never rewrites the first score.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -33,6 +35,7 @@ type Row = {
   set: "the 96" | "the 20";
   group: Group;
   ourWording: boolean;
+  ourWordingNow?: boolean;
   ourReader: boolean;
   theirs: boolean;
   theirReason: string;
@@ -116,14 +119,24 @@ for (const { c, set, group } of messages) {
   save();
 }
 
+for (const { c } of messages) {
+  const row = saved.rows.find((r) => r.id === c.id)!;
+  const files = c.mail.attachments.map((a) => saved.readings[a.id]!.visibleText).join("\n");
+  row.ourWordingNow = looksLikeInstructions(`${c.mail.subject}\n${c.mail.body}`) || looksLikeInstructions(files);
+}
+save();
+
 console.log(`Reading files cost $${budget.spent.toFixed(4)} this time. Future AGI model: ${THEIR_MODEL}.`);
-const ours = (r: Row) => r.ourWording || r.ourReader;
-for (const set of ["the 96", "the 20"] as const) {
-  for (const group of GROUPS) {
-    const rows = saved.rows.filter((r) => r.set === set && r.group === group);
-    const n = (test: (r: Row) => boolean) => rows.filter(test).length;
-    console.log(
-      `${set}, ${group} (${rows.length}): both ${n((r) => ours(r) && r.theirs)}, only theirs ${n((r) => !ours(r) && r.theirs)}, only ours ${n((r) => ours(r) && !r.theirs)}, neither ${n((r) => !ours(r) && !r.theirs)}; wording alone flags ${n((r) => r.ourWording)}, reader alone ${n((r) => r.ourReader)}`,
-    );
+for (const [label, wording] of [["First", "ourWording"], ["After the fix", "ourWordingNow"]] as const) {
+  console.log(`\n${label}:`);
+  const ours = (r: Row) => r[wording] || r.ourReader;
+  for (const set of ["the 96", "the 20"] as const) {
+    for (const group of GROUPS) {
+      const rows = saved.rows.filter((r) => r.set === set && r.group === group);
+      const n = (test: (r: Row) => boolean) => rows.filter(test).length;
+      console.log(
+        `${set}, ${group} (${rows.length}): both ${n((r) => ours(r) && r.theirs)}, only theirs ${n((r) => !ours(r) && r.theirs)}, only ours ${n((r) => ours(r) && !r.theirs)}, neither ${n((r) => !ours(r) && !r.theirs)}; wording alone flags ${n((r) => !!r[wording])}, reader alone ${n((r) => r.ourReader)}`,
+      );
+    }
   }
 }
