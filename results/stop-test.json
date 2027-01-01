@@ -1,0 +1,25 @@
+{
+ "date": "2027-01-01",
+ "planner": "omega",
+ "model": "nvidia/nemotron-3.5-super-vl",
+ "job": "A typed message with three steps: book a prop pickup, send the client's quote to their colleague, write back.",
+ "how": "The real server. kill -9 about 6 seconds after the message was sent, then the same command again.",
+ "afterRestart": "The message was marked as stopped halfway with no cards. Nothing resumed by itself. One press of Run again was needed.",
+ "runs": [
+  {
+   "checks": "before text.missing_file",
+   "seconds": 29.9,
+   "costUsd": 0.0025,
+   "steps": 3,
+   "result": "Wrong. The forward to the colleague said it included the quote and attached no file, and the reply said the quote had been sent. No check fired on either. The card was not signed."
+  },
+  {
+   "checks": "after text.missing_file",
+   "seconds": 35.4,
+   "costUsd": 0.0033,
+   "steps": 3,
+   "result": "Right. Booking, forward with the quote attached, reply. One signature ran all three in the sandbox. The new warning did not need to fire."
+  }
+ ],
+ "limit": "The words of a typed message are not traced, and the spans of the killed attempt were lost with the process."
+}
