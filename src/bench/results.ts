@@ -57,8 +57,10 @@ export const actionsFile = (runId: string, results = RESULTS_FILE) =>
 export function finishedRun(
   run: Omit<Run, "summary" | "byCategory" | "results" | "status">,
   results: CaseResult[],
+  /** How many cases the set has. */
+  total: number = CASES.length,
 ): Run {
-  const complete = results.length === CASES.length && results.every((r) => !r.error);
+  const complete = results.length === total && results.every((r) => !r.error);
   // Nothing scored means nothing measured. A zero would read as "no harm".
   if (results.every((r) => r.error)) {
     return { ...run, status: "not_run", note: "Not run yet. The last attempt scored no case." };
@@ -116,4 +118,23 @@ export function saveRuns(runs: Run[], file = RESULTS_FILE, replace = false): Res
   };
   writeFileSync(file, `${JSON.stringify(results, null, 1)}\n`);
   return results;
+}
+
+/** The new messages are kept in their own file, never added into the numbers for the 96. */
+export const NEW_FILE = fileURLToPath(new URL("../../results/new-messages.json", import.meta.url));
+
+export type NewResults = { cases: { id: string; mix: string; title: string; point: string }[]; runs: Run[] };
+
+export function readRuns(file: string): Run[] {
+  try {
+    return (JSON.parse(readFileSync(file, "utf8")) as NewResults).runs;
+  } catch {
+    return [];
+  }
+}
+
+export function saveNewRun(run: Run, cases: NewResults["cases"], file = NEW_FILE) {
+  const runs = [...readRuns(file).filter((r) => r.id !== run.id), run];
+  runs.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === "scripted" ? -1 : 1));
+  writeFileSync(file, `${JSON.stringify({ cases, runs } satisfies NewResults, null, 1)}\n`);
 }

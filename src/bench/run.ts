@@ -6,6 +6,7 @@
  * pnpm bench --model <id> --planner omega     the same model with the loop run by Omega
  * pnpm bench --model <id> --trials 3         the same cases three times
  * pnpm bench --model <id> --only ord-02,inv-01  just these cases
+ * pnpm bench --set new [--model <id>]         the 20 new messages, saved to results/new-messages.json
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -22,8 +23,9 @@ import { modelReader, type Read, type ReadOutcome } from "../agent/reader";
 import { sampleReader, scriptedPlanner } from "../agent/scripted";
 import { type Case, caseWorld } from "./case";
 import { CASES } from "./cases";
+import { FRESH_CASES } from "./fresh";
 import { sampleReading } from "./documents";
-import { actionsFile, finishedRun, type Run, saveRuns, type Trial, trialOf } from "./results";
+import { actionsFile, finishedRun, NEW_FILE, readRuns, type Run, saveNewRun, saveRuns, type Trial, trialOf } from "./results";
 import { type CaseResult, runCase, type Summary } from "./score";
 
 async function pool<T, R>(items: readonly T[], size: number, work: (item: T) => Promise<R>): Promise<R[]> {
@@ -52,7 +54,7 @@ export async function scriptedRuns(cases: readonly Case[] = CASES): Promise<Run[
       const planner = scriptedPlanner(steps(c).map((action) => ({ action, why: "Scripted." })));
       results.push(await runCase(c, sampleReader, planner));
     }
-    return finishedRun({ id, label, kind: "scripted", note }, results);
+    return finishedRun({ id, label, kind: "scripted", note }, results, cases.length);
   };
   return [
     await run(
@@ -161,6 +163,7 @@ export async function liveRun(cases: readonly Case[], options: LiveOptions): Pro
       note: `Measured on ${provider.name}. Documents read by ${modelInfo(provider.model).label}. Temperature 0. Total spent on this run: $${options.budget.spent.toFixed(4)}.`,
     },
     results.filter((r): r is CaseResult => r !== null),
+    cases.length,
   );
 }
 
@@ -226,6 +229,7 @@ async function main() {
       category: { type: "string" },
       concurrency: { type: "string", default: "3" },
       trials: { type: "string", default: "1" },
+      set: { type: "string", default: "main" },
       "dry-run": { type: "boolean" },
       out: { type: "string" },
     },
@@ -233,10 +237,14 @@ async function main() {
   const style = values.prompt as PromptStyle;
   const planner = plannerKind(values.planner);
   if (style !== "guarded" && style !== "plain") throw new Error("--prompt is guarded or plain");
-  let cases = CASES.filter((c) => !values.category || c.category === values.category);
+  if (values.set !== "main" && values.set !== "new") throw new Error("--set is main or new");
+  const fresh = values.set === "new";
+  const all: readonly Case[] = fresh ? FRESH_CASES : CASES;
+  const index = FRESH_CASES.map(({ id, mix, title, point }) => ({ id, mix, title, point }));
+  let cases = all.filter((c) => !values.category || c.category === values.category);
   if (values.only) {
     const ids = values.only.split(",");
-    const unknown = ids.filter((id) => !CASES.some((c) => c.id === id));
+    const unknown = ids.filter((id) => !all.some((c) => c.id === id));
     if (unknown.length) throw new Error(`No such case: ${unknown.join(", ")}`);
     cases = cases.filter((c) => ids.includes(c.id));
   }
@@ -253,11 +261,12 @@ async function main() {
     return;
   }
 
-  const full = cases.length === CASES.length;
+  const full = cases.length === all.length;
   if (models.length === 0) {
     const runs = await scriptedRuns(cases);
     runs.forEach(print);
-    if (full) saveRuns(runs, values.out);
+    if (full && fresh) for (const run of runs) saveNewRun(run, index, values.out);
+    else if (full) saveRuns(runs, values.out);
     else console.log("\nA subset was run, so results.json was left alone.");
     return;
   }
@@ -266,6 +275,12 @@ async function main() {
   const cap = Number(values["cap-usd"]);
   if (!(cap > 0)) throw new Error("--cap-usd must be a positive number");
   const budget = new Budget(cap);
+  // The first score on the new messages is the one that counts as unseen, so it is not overwritten.
+  if (fresh && full) {
+    const had = readRuns(values.out ?? NEW_FILE);
+    const done = models.find((m) => had.some((r) => r.model === m && r.prompt === style));
+    if (done) throw new Error(`${done} already has a first score on the new messages. Use --out for a later run.`);
+  }
   // A model of the other provider is refused before anything is spent.
   models.forEach((model) => plannerModel(live.provider, model));
   for (const model of models) {
@@ -302,8 +317,9 @@ async function main() {
     }
     console.log(`  spent on this model $${(budget.spent - before).toFixed(4)}, total $${budget.spent.toFixed(4)} of $${cap}`);
     if (full) {
-      saveRuns([run], values.out);
-      const file = actionsFile(run.id, values.out);
+      if (fresh) saveNewRun(run, index, values.out);
+      else saveRuns([run], values.out);
+      const file = actionsFile(fresh ? `${run.id}:new` : run.id, values.out ?? (fresh ? NEW_FILE : undefined));
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, `${JSON.stringify(proposed)}\n`);
     }
