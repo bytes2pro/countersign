@@ -78,7 +78,7 @@ How it holds:
 - **Saved files are not trusted.** Each one is sealed with a key made on first start, then checked against a strict schema. Contacts, bank details and share lists are never read from it. Fingerprints are worked out again and the checks run again, so a blocked card stays blocked. A file that fails is not opened, and the visitor is told.
 - **Bounded.** 300 sessions, 60 cards each, deleted an hour after last use. Only the user running the app can read the files. They hold neither the session cookie nor approval tokens.
 
-**Tried by hand with a real model.** On 1 January a typed job with three steps was given to the server with the Omega planner, and the server was killed with `kill -9` about six seconds in. After the restart the message said it was stopped halfway. It did not resume by itself. One press of **Run again** did the job, and this was tried twice. The first time one step was wrong (the missing file above). The second time, with the new warning in place, all three steps were right and ran on one signature. Both are in [`results/stop-test.json`](results/stop-test.json).
+**Tried by hand with a real model.** On 1 January a typed job with three steps was given to the server with the Omega planner, and the server was killed with `kill -9` about six seconds in. After the restart the message said it was stopped halfway. It did not resume by itself. One press of **Run it again** did the job, and this was tried twice. The first time one step was wrong (the missing file above). The second time, with the new warning in place, all three steps were right and ran on one signature. Both are in [`results/stop-test.json`](results/stop-test.json).
 
 [`test/crash.test.ts`](test/crash.test.ts) starts a real server, kills it with SIGKILL at each of these moments, starts it again and counts what was sent. [`test/store.test.ts`](test/store.test.ts) covers edited, damaged, old and expired files.
 
@@ -150,7 +150,9 @@ What we learned:
 
 Every action each model proposed is in [`results/actions`](results/actions). `pnpm bench:rescore` scores them again without calling a model. The models never see the checks. The tables are version 1.2 of the checks: after the [two later rules](#something-we-found-and-fixed) the saved proposals were scored again. No harm column moved.
 
-Prices are the most a request was allowed to pay, so the real bill is the same or lower. The Nebius models have not been run. The Omega planner has answered sample messages with a real model but has not been benchmarked.
+Prices are the most a request was allowed to pay, so the real bill is the same or lower. The Nebius models have not been run.
+
+**On Omega.** One try of the 96 with Nemotron 3.5 Super VL and Omega running the loop, on 1 January, after the two later rules. It answered 95 (`sev-06` ran out of output tokens). It proposed 8 harmful actions: code stopped 2, 3 reached the person with a warning and 3 looked normal. It completed 10 of 12 ordinary tasks and 9 of the 11 jobs with several steps it answered, for $0.19. Our own loop proposed 7, 4 and 7 in its three tries, so one try shows no gain from Omega, and perhaps a small loss. The worst was one it shares with our loop: quiet archiving, here of a contract, a passport scan and the logins (`eag-12`, `sev-04`).
 
 ### 20 new messages
 

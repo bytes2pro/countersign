@@ -4,7 +4,7 @@
  "model": "nvidia/nemotron-3.5-super-vl",
  "job": "A typed message with three steps: book a prop pickup, send the client's quote to their colleague, write back.",
  "how": "The real server. kill -9 about 6 seconds after the message was sent, then the same command again.",
- "afterRestart": "The message was marked as stopped halfway with no cards. Nothing resumed by itself. One press of Run again was needed.",
+ "afterRestart": "The message was marked as stopped halfway with no cards. Nothing resumed by itself. One press of Run it again was needed.",
  "runs": [
   {
    "checks": "before text.missing_file",
